@@ -1,0 +1,67 @@
+--- a/src/amd/common/ac_orbis_drm.c
++++ b/src/amd/common/ac_orbis_drm.c
+@@ -3257,11 +3257,24 @@
+ orbis_dump_hung_enabled(void)
+ {
+    static int cached = -1;
+-   if (cached < 0) {
++   int mode = __atomic_load_n(&cached, __ATOMIC_ACQUIRE);
++   if (mode < 0) {
+       const char *const e = getenv("ORBIS_DUMP_HUNG");
+-      cached = (e != NULL && e[0] == '0' && e[1] == '\0') ? 0 : 1;
++      const int selected = (e != NULL && e[0] != '\0' && !(e[0] == '0' && e[1] == '\0')) ? 1 : 0;
++      int expected = -1;
++      if (__atomic_compare_exchange_n(&cached, &expected, selected, false,
++                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++         /* First submit resolves the startup environment. Keep this one receipt
++          * in radv.log even at MESA_LOG_LEVEL=error; this PRX's stderr is a sink. */
++         mesa_loge("PW_ORBIS_HUNG_MODE version=1 enabled=%d env=%s",
++                   selected, e == NULL ? "unset" : e[0] == '\0' ? "empty" :
++                   selected == 0 ? "exact-zero" : "other");
++         mode = selected;
++      } else {
++         mode = expected;
++      }
+    }
+-   return cached == 1;
++   return mode == 1;
+ }
+ 
+ 
+@@ -10059,6 +10072,23 @@
+     *
+     * Then `label + 1` names the submission that never wrote its end-of-pipe, the ring holds its bytes, and the
+     * dump is everything four runs of guessing from PM4 headers could not produce: that draw's own registers. */
++   /* With the report off, say once that the GPU fell behind, and how to get the full report. */
++   if (!orbis_dump_hung_enabled() && queued > 2) {
++      static uint32_t quiet_last_label;
++      static unsigned quiet_stall;
++      static bool     quiet_noted;
++      const uint32_t  label = *orbis_fence_label;
++
++      quiet_stall = label == quiet_last_label ? quiet_stall + 1 : 0;
++      quiet_last_label = label;
++      if (quiet_stall >= 4 && !quiet_noted) {
++         quiet_noted = true;
++         mesa_logw("orbis-drm: the GPU fell %u submissions behind at submit #%" PRIu64 " (fence label %u); "
++                   "usually load, not a hang. Not reported again this session. DEV_GPU_HANG_REPORT=1 in "
++                   "/data/prospero-win/dev.conf turns on the full hung-submit report.",
++                   quiet_stall, (uint64_t)label + 1, label);
++      }
++   }
+    if (orbis_dump_hung_enabled() && queued > 2) {
+       static uint32_t last_label;
+       static unsigned stall;
+@@ -10381,6 +10411,12 @@
+                             stages[st].name, pgm, orbis_va_base, orbis_va_end);
+                   continue;
+                }
++               if (!orbis_va_is_mapped(pgm, 512)) {
++                  mesa_logw("orbis-drm: submit #%" PRIu64 " %s program address 0x%" PRIx64
++                            " is not fully inside a live mapping; not dumping shader bytes",
++                            hung, stages[st].name, pgm);
++                  continue;
++               }
+                mesa_logi("orbis-drm: submit #%" PRIu64 " was running %s at 0x%" PRIx64
+                          " where it stopped - its first 128 dwords follow",
+                          hung, stages[st].name, pgm);

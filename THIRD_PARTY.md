@@ -31,12 +31,17 @@ gives the full notice.
 | LLVM runtime 11.0.0 (libc++, libc++abi, libunwind, compiler-rt builtins) | C++ runtime of the native modules | Apache-2.0 WITH LLVM-exception | Copyright (c) 2009-2019 by the contributors listed in CREDITS.TXT | `LICENSES/LLVM-Apache-2.0-with-LLVM-exception.txt` |
 | musl libc and crt1 (OpenOrbis musl, commit 2b0bb8ce) | C runtime of eboot.bin and the native modules | MIT | Copyright © 2005-2020 Rich Felker, et al. | `LICENSES/musl-MIT.txt` |
 | orbis-compat (commit 31407841) | PS4 compatibility layer and module entry of the native modules; the PS4 DRM backend of the Vulkan driver | MIT (two named files differ, see the licence file) | Copyright (c) 2026 Mikołaj Mikołajczyk | `LICENSES/orbis-compat-MIT.txt` |
+| TweetNaCl 20140427 (Ed25519 signature check) | The launcher's "Official Build" check of `jkflow-files/release.sig` | Public domain | Daniel J. Bernstein, Wesley Janssen, Tanja Lange, Peter Schwabe, Matthew Dempsky, Sjaak Smetsers (public domain, no copyright claimed) | `LICENSES/TweetNaCl-public-domain.txt` |
 | puff 2.3 (zlib contrib) | The launcher's DEFLATE decoder follows its design | Zlib | Copyright (C) 2002-2013 Mark Adler | `LICENSES/zlib-puff.txt` |
 | AMAX online client: downloaded by the player from amax-emu.com, not included | Online play through the AMAX community servers | the AMAX team's terms (amax-emu.com) | the AMAX team | not part of this package |
 
 ## Thanks
 
 Thanks to plastikman for orbis-win and his PS4 Wine port (github.com/plastikman). JkFlow uses modified parts of them, under their licence (LGPL-2.1-or-later), and was inspired by their approach. Thanks also to mpereiraesaa for the original Wine console port (github.com/mpereiraesaa).
+
+The PlayStation button icons (`blur-files/buttons-ps3.dds`, Settings > Button icons) are the image of the "Controller Button Icons" PS3 Texmod pack for Blur from Nexus Mods, converted to DDS. Thanks to its author.
+
+Thanks to ShiroKlein for ps4-kit (https://github.com/iHaiDeeZ/ps4-kit, MIT, Copyright 2026 ShiroKlein). The Vulkan driver's pipeline switch that keeps shaders it does not change (`libvulkan.prx`) follows the idea of its patches 0028 and 0032.
 
 ## Our own components
 

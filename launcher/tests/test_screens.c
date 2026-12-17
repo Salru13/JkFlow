@@ -16,6 +16,7 @@
 #include "bl_paths.h"
 #include "bl_patcher.h"
 #include "bl_png.h"
+#include "bl_release.h"
 #include "bl_screens.h"
 #include "bl_session.h"
 #include "bl_sha256.h"
@@ -173,21 +174,25 @@ enum { X = BL_PAD_CROSS, O = BL_PAD_CIRCLE, L = BL_PAD_LEFT, R = BL_PAD_RIGHT, D
 
 /* ---------------- settings ---------------- */
 
-static void test_settings_has_exactly_five_items(void)
+static void test_settings_has_exactly_seven_items(void)
 {
     BlSettingsState st;
     bl_settings_init(&st, NULL);
     int listed[BL_SET_COUNT], n = 0;
     for (int i = 0; i < BL_SET_COUNT; i++) if (bl_settings_listed(&st, i)) listed[n++] = i;
-    CHECK_EQ(n, 5);
-    if (n == 5) {
+    CHECK_EQ(n, 7);
+    if (n == 7) {
         CHECK_EQ(listed[0], BL_SET_FRAMERATE);
-        CHECK_EQ(listed[1], BL_SET_STATS);
-        CHECK_EQ(listed[2], BL_SET_LOGGING);
-        CHECK_EQ(listed[3], BL_SET_ACCOUNT);
-        CHECK_EQ(listed[4], BL_SET_SUPPORT);
+        CHECK_EQ(listed[1], BL_SET_BUTTONS);
+        CHECK_EQ(listed[2], BL_SET_STICK);
+        CHECK_EQ(listed[3], BL_SET_STATS);
+        CHECK_EQ(listed[4], BL_SET_LOGGING);
+        CHECK_EQ(listed[5], BL_SET_ACCOUNT);
+        CHECK_EQ(listed[6], BL_SET_SUPPORT);
     }
+    CHECK(!strcmp(bl_str(BL_S_SET_STICK), "Stick dead zone"));
     CHECK(!strcmp(bl_str(BL_S_SET_FRAMERATE), "Frame rate"));
+    CHECK(!strcmp(bl_str(BL_S_SET_BUTTONS), "Button icons"));
     CHECK(!strcmp(bl_str(BL_S_SET_STATS), "Show FPS / ms"));
     CHECK(!strcmp(bl_str(BL_S_SET_LOGGING), "Enable logs"));
     CHECK(!strcmp(bl_str(BL_S_SET_ACCOUNT), "Online account"));
@@ -196,6 +201,10 @@ static void test_settings_has_exactly_five_items(void)
     CHECK_EQ(st.item, BL_SET_FRAMERATE);
     /* Show FPS / ms is Off or On (DXVK_PS4_FPS_HUD fps). */
     BlField f;
+    bl_settings_input(&st, D, &f);
+    CHECK_EQ(st.item, BL_SET_BUTTONS);
+    bl_settings_input(&st, D, &f);
+    CHECK_EQ(st.item, BL_SET_STICK);
     bl_settings_input(&st, D, &f);
     CHECK_EQ(st.item, BL_SET_STATS);
     bl_settings_input(&st, X, &f);
@@ -276,6 +285,90 @@ static void test_settings_frame_rate(void)
     CHECK(bl_settings_listed(&st, BL_SET_FRAMERATE));
 }
 
+/* JkFlow 1.01 (owner 2026-12-15): Button icons, PC (default) or PlayStation:
+ * the game's pad icons drawn as the PS3 symbols. */
+#define BUTTONS_PC_HELP "Blur shows its own controller button icons."
+#define BUTTONS_PS_HELP "Blur shows PlayStation button icons (Cross, Circle, Square, Triangle, L1, L2, R1, R2) in menus and races, also in split screen."
+static void test_settings_buttons(void)
+{
+    CHECK(!strcmp(bl_str(BL_S_PANEL_BUTTONS), "button icons"));
+    CHECK(!strcmp(bl_str(BL_S_ROW_BUTTONS), "Button icons"));
+    CHECK(!strcmp(bl_str(BL_S_OPT_PC), "PC"));
+    CHECK(!strcmp(bl_str(BL_S_OPT_PLAYSTATION), "PlayStation"));
+    CHECK(!strcmp(bl_str(BL_S_NOTE_BUTTONS_PC), BUTTONS_PC_HELP));
+    CHECK(!strcmp(bl_str(BL_S_NOTE_BUTTONS_PS), BUTTONS_PS_HELP));
+    BlSettingsState st;
+    bl_settings_init(&st, NULL);
+    BlField f;
+    char note[400];
+    CHECK_EQ(bl_settings_rows(&st, BL_SET_BUTTONS), 1);
+    CHECK_EQ(st.cfg.buttons, BL_BUTTONS_PC);
+    bl_settings_note(&st, BL_SET_BUTTONS, note, sizeof note);
+    CHECK(!strcmp(note, BUTTONS_PC_HELP));
+    bl_settings_input(&st, D, &f);
+    CHECK_EQ(st.item, BL_SET_BUTTONS);
+    bl_settings_input(&st, X, &f);
+    CHECK(st.in_panel);
+    bl_settings_input(&st, R, &f);
+    CHECK_EQ(st.cfg.buttons, BL_BUTTONS_PS3);
+    bl_settings_input(&st, R, &f);
+    CHECK_EQ(st.cfg.buttons, BL_BUTTONS_PS3);                  /* two options */
+    bl_settings_note(&st, BL_SET_BUTTONS, note, sizeof note);
+    CHECK(!strcmp(note, BUTTONS_PS_HELP));
+    bl_settings_input(&st, L, &f);
+    CHECK_EQ(st.cfg.buttons, BL_BUTTONS_PC);
+    bl_settings_input(&st, X, &f);
+    CHECK_EQ(st.cfg.buttons, BL_BUTTONS_PS3);                  /* Cross switches */
+    /* An untested Blur.exe changes nothing here. */
+    st.exe_untested = 1;
+    bl_settings_input(&st, L, &f);
+    CHECK_EQ(st.cfg.buttons, BL_BUTTONS_PC);
+    /* Never taken off the list. */
+    bl_settings_hide(&st, BL_SET_BUTTONS);
+    CHECK(bl_settings_listed(&st, BL_SET_BUTTONS));
+}
+
+/* JkFlow 1.01 (owner 2026-12-17): Stick dead zone, Original (default, Blur's
+ * own 25%) or Low (10%). */
+#define STICK_ORIGINAL_HELP "Blur ignores the first 25% of stick travel, as the PC game does."
+#define STICK_LOW_HELP "Blur ignores only the first 10% of stick travel, so small steering corrections reach the car. If a car pulls to one side with the stick at rest, choose Original."
+static void test_settings_stick(void)
+{
+    CHECK(!strcmp(bl_str(BL_S_PANEL_STICK), "stick dead zone"));
+    CHECK(!strcmp(bl_str(BL_S_ROW_STICK), "Stick dead zone"));
+    CHECK(!strcmp(bl_str(BL_S_OPT_STICK_ORIGINAL), "Original (25%)"));
+    CHECK(!strcmp(bl_str(BL_S_OPT_STICK_LOW), "Low (10%)"));
+    CHECK(!strcmp(bl_str(BL_S_NOTE_STICK_ORIGINAL), STICK_ORIGINAL_HELP));
+    CHECK(!strcmp(bl_str(BL_S_NOTE_STICK_LOW), STICK_LOW_HELP));
+    BlSettingsState st;
+    bl_settings_init(&st, NULL);
+    BlField f;
+    char note[400];
+    CHECK_EQ(bl_settings_rows(&st, BL_SET_STICK), 1);
+    CHECK_EQ(st.cfg.stick, BL_STICK_ORIGINAL);
+    bl_settings_note(&st, BL_SET_STICK, note, sizeof note);
+    CHECK(!strcmp(note, STICK_ORIGINAL_HELP));
+    bl_settings_input(&st, D, &f);
+    bl_settings_input(&st, D, &f);
+    CHECK_EQ(st.item, BL_SET_STICK);
+    bl_settings_input(&st, X, &f);
+    CHECK(st.in_panel);
+    bl_settings_input(&st, R, &f);
+    CHECK_EQ(st.cfg.stick, BL_STICK_LOW);
+    bl_settings_input(&st, R, &f);
+    CHECK_EQ(st.cfg.stick, BL_STICK_LOW);                      /* two options */
+    bl_settings_note(&st, BL_SET_STICK, note, sizeof note);
+    CHECK(!strcmp(note, STICK_LOW_HELP));
+    bl_settings_input(&st, L, &f);
+    CHECK_EQ(st.cfg.stick, BL_STICK_ORIGINAL);
+    bl_settings_input(&st, X, &f);
+    CHECK_EQ(st.cfg.stick, BL_STICK_LOW);                      /* Cross switches */
+    CHECK_EQ(st.cfg.buttons, BL_BUTTONS_PC);                   /* its neighbour is untouched */
+    /* Never taken off the list. */
+    bl_settings_hide(&st, BL_SET_STICK);
+    CHECK(bl_settings_listed(&st, BL_SET_STICK));
+}
+
 static void test_settings_rules(void)
 {
     BlSettingsState st;
@@ -284,6 +377,8 @@ static void test_settings_rules(void)
     CHECK_EQ(bl_settings_input(&st, O, &f), BL_SET_EV_BACK);
     CHECK_EQ(bl_settings_input(&st, U, &f), BL_SET_EV_NONE);
     CHECK_EQ(st.item, BL_SET_FRAMERATE);
+    bl_settings_input(&st, D, &f);
+    bl_settings_input(&st, D, &f);
     bl_settings_input(&st, D, &f);
     bl_settings_input(&st, D, &f);
     CHECK_EQ(st.item, BL_SET_LOGGING);
@@ -381,7 +476,7 @@ static void test_full_flow_patch_settings_play(void)
         X,              /* patch now: check the folder, install, record */
         O,              /* "Patch is done" dialog: back to start (finding 38) */
         L, L, X,        /* play -> settings, open */
-        D, D,           /* Enable logs (below Frame rate, Show FPS / ms) */
+        D, D, D, D,     /* Enable logs (below Frame rate, Button icons, Stick dead zone, Show FPS / ms) */
         X, R, O,        /* into panel, On, out of panel */
         O,              /* save and back */
         R, X,           /* settings -> play, start */
@@ -1161,7 +1256,7 @@ static void test_account_page_saves(void)
     setup(1);
     bl_account_clear(&P);
     static const uint32_t script[] = {
-        L, X, D, D, D, X,           /* settings > Online account, into the panel */
+        L, X, D, D, D, D, D, X,     /* settings > Online account, into the panel */
         X, D, X, D, X, OPT,         /* user name: keyboard, "q" "a", Options = OK */
         D, X, X, R2,                /* password: keyboard, "1", R2 = OK */
         D, X, O, O                  /* Save, back, back */
@@ -1178,7 +1273,7 @@ static void test_account_page_saves(void)
     if (strcmp(a.user, "qa") || strcmp(a.pass, "1")) fprintf(stderr, "  got user '%s'\n", a.user);
     CHECK_EQ(saw_screen(&k, "keyboard"), 2);
     /* Circle cancels: the name stays as it was. */
-    static const uint32_t cancel[] = { L, X, D, D, D, X, X, D, X, O, D, D, X, O, O };
+    static const uint32_t cancel[] = { L, X, D, D, D, D, D, X, X, D, X, O, D, D, X, O, O };
     Fake c; memset(&c, 0, sizeof c);
     c.script = cancel; c.len = (int)(sizeof cancel / sizeof cancel[0]); c.max_ticks = 120;
     s = services(&c);
@@ -1187,9 +1282,9 @@ static void test_account_page_saves(void)
     CHECK(!strcmp(a.user, "qa") && !strcmp(a.pass, "1"));
     CHECK_EQ(c.osk_calls, 0);
     /* The account item is listed without a system keyboard service too. */
-    static const uint32_t to_account[] = { L, X, D, D, D };
+    static const uint32_t to_account[] = { L, X, D, D, D, D, D };
     Fake n; memset(&n, 0, sizeof n);
-    n.script = to_account; n.len = 5; n.max_ticks = 20;
+    n.script = to_account; n.len = 7; n.max_ticks = 20;
     s = services(&n);
     s.osk = NULL;
     /* Audit 29a: the Start idle prefetch and Settings show the user name
@@ -1200,9 +1295,9 @@ static void test_account_page_saves(void)
     CHECK(bl_settings_listed(&bl_settings_last_drawn, BL_SET_ACCOUNT));
     CHECK(!strcmp(bl_settings_last_drawn.account_user, "qa") && bl_settings_last_drawn.account_pass_set);
     CHECK_EQ(bl_account_load_count, loads);
-    static const uint32_t open_account[] = { L, X, D, D, D, X, D, D, X };   /* into the panel, Save */
+    static const uint32_t open_account[] = { L, X, D, D, D, D, D, X, D, D, X };   /* into the panel, Save */
     memset(&n, 0, sizeof n);
-    n.script = open_account; n.len = 9; n.max_ticks = 40;
+    n.script = open_account; n.len = 10; n.max_ticks = 40;
     s = services(&n);
     CHECK_EQ(run_clean(&s, &d), 0);
     CHECK_EQ(bl_account_load_count, loads + 1);
@@ -1321,6 +1416,19 @@ static void test_golden_screens(void)
     st.exe_untested = 1; st.message = BL_S_FRAMERATE_UNTESTED;
     bl_settings_draw(&f, &st);
     golden("settings-framerate-untested", &f);
+    /* Button icons: PlayStation chosen, its help under it (JkFlow 1.01). */
+    bl_settings_init(&st, NULL);
+    st.item = BL_SET_BUTTONS; st.in_panel = 1; st.cfg.buttons = BL_BUTTONS_PS3;
+    bl_settings_draw(&f, &st);
+    golden("settings-buttons-ps3", &f);
+    /* Stick dead zone: the default, then Low with its help (JkFlow 1.01). */
+    bl_settings_init(&st, NULL);
+    st.item = BL_SET_STICK; st.in_panel = 1;
+    bl_settings_draw(&f, &st);
+    golden("settings-stick-original", &f);
+    st.cfg.stick = BL_STICK_LOW;
+    bl_settings_draw(&f, &st);
+    golden("settings-stick-low", &f);
 
     /* The Play dialog over Start. */
     BlDialog dg;
@@ -1352,6 +1460,20 @@ static void test_golden_screens(void)
     status.readiness = BL_READY_NO_GAME;
     bl_start_draw(&f, &ss, &status);
     golden("start-not-found", &f);
+    /* The release badge, bottom right (owner decision 2026-12-17). */
+    {
+        BlStartState rs;
+        bl_start_init(&rs);
+        BlStatus rst; memset(&rst, 0, sizeof rst);
+        rst.readiness = BL_READY_OK; rst.net_up = 1;
+        snprintf(rst.ipv4, sizeof rst.ipv4, "192.168.0.124");
+        rst.release = BL_REL_OFFICIAL;
+        bl_start_draw(&f, &rs, &rst);
+        golden("start-official", &f);
+        rst.release = BL_REL_CHANGED;
+        bl_start_draw(&f, &rs, &rst);
+        golden("start-changed", &f);
+    }
     bl_help_init(&hs, BL_HELP_FOLDER);
     bl_help_draw(&f, &hs);
     golden("help-folder", &f);
@@ -1663,9 +1785,9 @@ static void test_logs_texts(void)
 
     /* The frontend passes its own folders; saving names the exact folder. */
     setup(1);
-    static const uint32_t script[] = { L, X, D, D, D, D, X, X, O, O };       /* Frame rate first */
+    static const uint32_t script[] = { L, X, D, D, D, D, D, D, X, X, O, O }; /* Frame rate first */
     Fake k; memset(&k, 0, sizeof k);
-    k.script = script; k.len = 10; k.max_ticks = 60;
+    k.script = script; k.len = 12; k.max_ticks = 60;
     BlServices s = services(&k);
     BlDecision dd;
     CHECK_EQ(run_clean(&s, &dd), 0);
@@ -1848,8 +1970,10 @@ int main(void)
     RUN(test_logs_texts);
     RUN(test_no_build_label);
     RUN(test_cache_matches_direct);
-    RUN(test_settings_has_exactly_five_items);
+    RUN(test_settings_has_exactly_seven_items);
     RUN(test_settings_frame_rate);
+    RUN(test_settings_buttons);
+    RUN(test_settings_stick);
     RUN(test_settings_rules);
     RUN(test_strings);
     RUN(test_full_flow_patch_settings_play);

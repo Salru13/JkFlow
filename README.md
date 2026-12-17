@@ -10,7 +10,18 @@ Play your own PC copy of **Blur** on a PS4 with GoldHEN: offline career, split s
 ![platform](https://img.shields.io/badge/platform-PS4%20(GoldHEN)-0070d1)
 ![license](https://img.shields.io/badge/launcher-LGPL--2.1--or--later-blue)
 
-JkFlow is a PS4 app with its own launcher, a Wine runtime for the console and a native DXVK renderer. You bring the game; JkFlow checks your Blur folder, installs what it needs and starts Blur. This repository holds the source of the launcher, the title integration, the Wine PS4 runtime (`wine/`) and the Mesa patch (`mesa/`) of JkFlow 1.00, and the licence texts shipped in the package. Player guide: [README-player.md](README-player.md).
+JkFlow is a PS4 app with its own launcher, a Wine runtime for the console and a native DXVK renderer. You bring the game; JkFlow checks your Blur folder, installs what it needs and starts Blur. This repository holds the source of the launcher, the title integration, the Wine PS4 runtime (`wine/`) and the Vulkan driver changes (`mesa/`) of JkFlow 1.01, and the licence texts shipped in the package. Player guide: [README-player.md](README-player.md).
+
+## What's new in 1.01
+
+- Performance improvements in split screen
+- Lower input delay
+- New setting: stick dead zone
+- Fixed: online crash with profile pictures
+- New setting: PS3 button icons
+- Various fixes
+
+Already on 1.00? Install 1.01 over it: your Blur folder, saves, settings and account in `/data/JkFlow` stay. If JkFlow then says its files need to be installed, choose **Patch now**.
 
 ## Requirements
 
@@ -22,12 +33,12 @@ JkFlow is a PS4 app with its own launcher, a Wine runtime for the console and a 
 
 ## Download
 
-`JkFlow-1.00.pkg` from [Releases](https://github.com/Salru13/JkFlow/releases). The release notes give its SHA-256.
+`JkFlow-1.01.pkg` from [Releases](https://github.com/Salru13/JkFlow/releases). The release notes give its SHA-256.
 
 ## Getting started
 
 1. Over FTP, create the folder `/data/JkFlow/Blur` and copy all your Blur files into it. `Blur.exe` must be directly in that folder.
-2. Download `JkFlow-1.00.pkg` from [Releases](https://github.com/Salru13/JkFlow/releases), install it with GoldHEN and open JkFlow.
+2. Download `JkFlow-1.01.pkg` from [Releases](https://github.com/Salru13/JkFlow/releases), install it with GoldHEN and open JkFlow.
 3. In JkFlow, open **Patch** and choose **Patch for offline play**, or **Patch for online play (AMAX)** to also download the AMAX online client.
 4. Press **Play**.
 
@@ -64,6 +75,8 @@ The import is used once, then renamed so it is never applied twice. Only the sav
 | Setting | What it does |
 |---|---|
 | **Frame rate** | 30 FPS (default, recommended for PS4 and PS4 Slim: races 30, menus 60) or 60 FPS (PS4 Pro with Boost Mode, verified Blur). Split screen always runs at 30 FPS. |
+| **Button icons** | PC (Blur's own icons) or PlayStation (Cross, Circle, Square, Triangle, L1, L2, R1, R2 in menus and races, also in split screen). |
+| **Stick dead zone** | Original (as the PC game) or Low (small steering corrections reach the car). If a car pulls to one side with the stick at rest, choose Original. |
 | **Show FPS / ms** | Shows the frame rate and frame time on screen while you race. |
 | **Enable logs** | Writes detailed logs while you play. Off by default; turn it on only when something goes wrong. **clear logs** deletes them. |
 | **Online account** | Your AMAX username and password for online play. **Remove account** deletes them. |
@@ -156,9 +169,9 @@ JkFlow has no contact address. If something goes wrong:
 | Path | What |
 |---|---|
 | `launcher/` | The JkFlow launcher UI: Start carousel, Patch, settings, help, its own on-screen keyboard and the loader shown while the game starts. It calls no PS4 API; the title plugs it in through a table of service callbacks (`bl_frontend_run`). |
-| `title/` | The title integration: `prepare_blur100.py` prepares the title tree and applies `r1/title-r1.patch`, `prod-audit/title-prod.patch` and `title-blur100.patch`; the post-link cleans, `make_package_inputs.sh` and the title host tests. See [title/README.md](title/README.md). |
+| `title/` | The title integration: `prepare_blur100.py` prepares the title tree and applies `r1/title-r1.patch`, `prod-audit/title-prod.patch` and `title-blur100.patch`; `jk101/` adds the 1.01 changes; the post-link cleans, `make_package_inputs.sh` and the title host tests. See [title/README.md](title/README.md). |
 | `wine/` | The Wine PS4 runtime source and the title base (patches against the upstream commits, build scripts, every `win/wine` file with its hash). See [wine/README.md](wine/README.md). |
-| `mesa/` | Our PS4 window-system patch for Mesa (MIT). See [mesa/README.md](mesa/README.md). |
+| `mesa/` | Our patches for the Vulkan driver, Mesa/RADV (MIT), and the driver's PS4 entry file (LGPL-2.1-or-later). See [mesa/README.md](mesa/README.md). |
 | `LICENSE`, `THIRD_PARTY.md`, `SOURCES.txt`, `LICENSES/` | The licence texts shipped in the package. |
 
 ### Launcher
@@ -176,6 +189,7 @@ JkFlow has no contact address. If something goes wrong:
 | `launcher/assets/blur-files/` | Files Patch installs into the player's Blur folder: `model-base.ini` and the account plugin for the online overlay. |
 | `launcher/tests/run.sh` | Builds the assets and runs every `launcher/tests/test_*.c` with ASan and UBSan, then the `test_*.sh` checks (Linux). The screen tests compare rendered frames with `launcher/tests/golden/*.sha256`. |
 | `launcher/tests/preview_ui.c` | Writes PNG previews of the primitives. |
+| `launcher/third_party/tweetnacl/` | TweetNaCl (public domain, `LICENSES/TweetNaCl-public-domain.txt`), with two undefined-behaviour fixes. |
 
 ## Building
 
@@ -197,6 +211,7 @@ The title build is described in [title/README.md](title/README.md), the Wine PS4
 ## Licence
 
 - The JkFlow launcher, the title integration and the build scripts in this repository are LGPL-2.1-or-later ([LICENSE](LICENSE), [LICENSES/LGPL-2.1.txt](LICENSES/LGPL-2.1.txt)). Unless a file says otherwise, everything in this repository is LGPL-2.1-or-later.
+- The Vulkan driver changes in `mesa/patches/` are MIT, like Mesa; the driver's PS4 entry file in `mesa/wrapper/` is LGPL-2.1-or-later.
 - The Wine PS4 runtime keeps Wine's LGPL-2.1-or-later; where its source comes from is in [SOURCES.txt](SOURCES.txt), and what is not yet complete is listed under "Gaps" in [wine/BUILD.md](wine/BUILD.md).
 - Native DXVK (our changes in `dxvknative.prx` and `d3d9.c988.dll`) is free to use with the credit line **"Native DXVK by XxXJoker13XxX"** ([LICENSES/JkFlow-Native-DXVK.txt](LICENSES/JkFlow-Native-DXVK.txt)). Its source is not published. The DXVK base stays zlib/libpng.
 - The V7 and S7 DLLs are separate files, all rights reserved, and are not in this repository.
@@ -206,6 +221,7 @@ The title build is described in [title/README.md](title/README.md), the Wine PS4
 
 - [orbis-win](https://github.com/plastikman/orbis-win) and the PS4 Wine port by [plastikman](https://github.com/plastikman). JkFlow's Wine runtime is built from them.
 - The original Wine console port by [mpereiraesaa](https://github.com/mpereiraesaa).
+- [ps4-kit](https://github.com/iHaiDeeZ/ps4-kit) by ShiroKlein (MIT): the Vulkan driver's pipeline switch that keeps shaders it does not change follows the idea of its patches 0028 and 0032.
 - [orbis-compat](https://github.com/orbis-ports/orbis-compat) by Mikołaj Mikołajczyk, the [OpenOrbis](https://github.com/OpenOrbis) toolchain and the [orbis-porting-kit](https://github.com/orbis-ports/orbis-porting-kit) SDK.
 - Wine, Mesa/RADV, [DXVK](https://github.com/doitsujin/dxvk) (Philip Rebohle, Joshua Ashton), LLVM and FreeType: the stack underneath. The launcher font is Nunito.
 - Online play: the AMAX client and community servers by the AMAX team ([amax-emu.com](https://amax-emu.com)), downloaded by the player.

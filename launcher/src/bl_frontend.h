@@ -95,6 +95,10 @@ typedef struct BlServices {
     /* The PS4 local user name, masked as <ps4-user> in a support bundle
      * (audit 26). May be NULL: not masked. */
     const char *local_user;
+    /* The release key the badge checks <app root>/jkflow-files/release.sig
+     * with (app root: the parent of package_files_dir). NULL: the JkFlow
+     * key compiled in (bl_release_key.h); tests give their own. */
+    const unsigned char *release_pk;
 } BlServices;
 
 typedef enum BlAction { BL_START_GAME = 1, BL_LEAVE_HOME } BlAction;

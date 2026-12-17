@@ -24,6 +24,8 @@ static const Row ONLINE_ROWS[] = {
     { BL_S_ROW_TEST, ROW_BUTTON, BL_FIELD_NONE, BL_SET_EV_TEST, -1 },
 };
 static const Row FRAMERATE_ROWS[] = { { BL_S_ROW_FRAMERATE, ROW_SEG, BL_FIELD_NONE, 0, -1 } };
+static const Row BUTTONS_ROWS[] = { { BL_S_ROW_BUTTONS, ROW_SEG, BL_FIELD_NONE, 0, -1 } };
+static const Row STICK_ROWS[] = { { BL_S_ROW_STICK, ROW_SEG, BL_FIELD_NONE, 0, -1 } };
 static const Row STATS_ROWS[] = { { BL_S_ROW_SHOW, ROW_SEG, BL_FIELD_NONE, 0, -1 } };
 static const Row LOG_ROWS[] = { { BL_S_ROW_LOGGING, ROW_SEG, BL_FIELD_NONE, 0, -1 }, { BL_S_ROW_CLEAR, ROW_BUTTON, BL_FIELD_NONE, BL_SET_EV_CLEAR_LOGS, -1 } };
 static const Row ACCOUNT_ROWS[] = {
@@ -36,6 +38,8 @@ static const Row SUPPORT_ROWS[] = { { BL_S_ROW_BUNDLE, ROW_BUTTON, BL_FIELD_NONE
 static const struct { const Row *rows; int count; BlStringId name, panel, band; BlIcon icon; } ITEMS[BL_SET_COUNT] = {
     [BL_SET_ONLINE] = { ONLINE_ROWS, 7, BL_S_SET_ONLINE, BL_S_PANEL_ONLINE, BL_S_BAND_ONLINE, BL_ICON_GLOBE },
     [BL_SET_FRAMERATE] = { FRAMERATE_ROWS, 1, BL_S_SET_FRAMERATE, BL_S_PANEL_FRAMERATE, BL_S_BAND_FRAMERATE, BL_ICON_DISPLAY },
+    [BL_SET_BUTTONS] = { BUTTONS_ROWS, 1, BL_S_SET_BUTTONS, BL_S_PANEL_BUTTONS, BL_S_BAND_BUTTONS, BL_ICON_CONSOLE },
+    [BL_SET_STICK] = { STICK_ROWS, 1, BL_S_SET_STICK, BL_S_PANEL_STICK, BL_S_BAND_STICK, BL_ICON_CONSOLE },
     [BL_SET_STATS] = { STATS_ROWS, 1, BL_S_SET_STATS, BL_S_PANEL_STATS, BL_S_BAND_STATS, BL_ICON_CHART },
     [BL_SET_LOGGING] = { LOG_ROWS, 2, BL_S_SET_LOGGING, BL_S_PANEL_LOGGING, BL_S_BAND_LOGGING, BL_ICON_LOG },
     [BL_SET_ACCOUNT] = { ACCOUNT_ROWS, 4, BL_S_SET_ACCOUNT, BL_S_PANEL_ACCOUNT, BL_S_BAND_ACCOUNT, BL_ICON_USER },
@@ -46,6 +50,8 @@ static const BlStringId MODE_OPTS[] = { BL_S_OPT_OFFICIAL, BL_S_OPT_PRIVATE, BL_
 static const BlStringId SIGNIN_OPTS[] = { BL_S_OPT_ANONYMOUS, BL_S_OPT_ACCOUNT };
 static const BlStringId ONOFF_OPTS[] = { BL_S_OPT_OFF, BL_S_OPT_ON };
 static const BlStringId FPS_OPTS[] = { BL_S_OPT_FPS30, BL_S_OPT_FPS60 };
+static const BlStringId BUTTONS_OPTS[] = { BL_S_OPT_PC, BL_S_OPT_PLAYSTATION };
+static const BlStringId STICK_OPTS[] = { BL_S_OPT_STICK_ORIGINAL, BL_S_OPT_STICK_LOW };
 
 /* The frame rate Play uses: 30 for a Blur.exe that is not the tested one,
  * whatever is saved (the saved value is kept for a later tested exe). */
@@ -80,7 +86,7 @@ static int listed_count(const BlSettingsState *st)
 
 void bl_settings_hide(BlSettingsState *st, int item)
 {
-    if (item < 0 || item >= BL_SET_COUNT || item == BL_SET_STATS || item == BL_SET_FRAMERATE) return;   /* Frame rate and Show FPS / ms always stay */
+    if (item < 0 || item >= BL_SET_COUNT || item == BL_SET_STATS || item == BL_SET_FRAMERATE || item == BL_SET_BUTTONS || item == BL_SET_STICK) return;   /* Frame rate, Button icons, Stick dead zone and Show FPS / ms always stay */
     st->hidden |= 1u << item;
     if (!bl_settings_listed(st, st->item)) { st->item = first_listed(st); st->in_panel = 0; st->row = 0; }
 }
@@ -110,6 +116,8 @@ static int *seg_value(BlSettingsState *st, int item, int row, int *count)
         if (row == 3) { *count = 2; return &st->cfg.login_account; }
         break;
     case BL_SET_FRAMERATE: *count = 2; return (int *)&st->cfg.frame_rate;     /* BL_FPS_30 0, BL_FPS_60 1 */
+    case BL_SET_BUTTONS: *count = 2; return (int *)&st->cfg.buttons;          /* BL_BUTTONS_PC 0, BL_BUTTONS_PS3 1 */
+    case BL_SET_STICK: *count = 2; return (int *)&st->cfg.stick;              /* BL_STICK_ORIGINAL 0, BL_STICK_LOW 1 */
     case BL_SET_STATS: *count = 2; return (int *)&st->cfg.stats;          /* BL_STATS_OFF 0, BL_STATS_FPS 1 */
     case BL_SET_LOGGING: if (row == 0) { *count = 2; return &st->cfg.logging; } break;
     }
@@ -235,7 +243,11 @@ void bl_settings_note(const BlSettingsState *st, int item, char *out, size_t cap
     out[0] = 0;
     if (item == BL_SET_FRAMERATE)
         snprintf(out, cap, "%s", bl_str(st->exe_untested ? BL_S_FRAMERATE_UNTESTED : frame_rate_shown(st) == BL_FPS_60 ? BL_S_NOTE_FPS60 : BL_S_NOTE_FPS30));
-    else     if (item == BL_SET_LOGGING) snprintf(out, cap, bl_str(BL_S_NOTE_LOGGING), st->logs_dir);
+    else if (item == BL_SET_BUTTONS)
+        snprintf(out, cap, "%s", bl_str(st->cfg.buttons == BL_BUTTONS_PS3 ? BL_S_NOTE_BUTTONS_PS : BL_S_NOTE_BUTTONS_PC));
+    else if (item == BL_SET_STICK)
+        snprintf(out, cap, "%s", bl_str(st->cfg.stick == BL_STICK_LOW ? BL_S_NOTE_STICK_LOW : BL_S_NOTE_STICK_ORIGINAL));
+    else if (item == BL_SET_LOGGING) snprintf(out, cap, bl_str(BL_S_NOTE_LOGGING), st->logs_dir);
     else if (item == BL_SET_SUPPORT) snprintf(out, cap, bl_str(BL_S_NOTE_SUPPORT), st->support_dir);
     else if (item == BL_SET_ACCOUNT) snprintf(out, cap, bl_str(BL_S_NOTE_ACCOUNT_STORED), st->state_dir);
 }
@@ -250,6 +262,8 @@ static void value_summary(const BlSettingsState *st, int item, char *out, size_t
         else snprintf(out, cap, "%s", bl_str(MODE_OPTS[(unsigned)c->online_mode % 3]));
         break;
     case BL_SET_FRAMERATE: snprintf(out, cap, "%s", bl_str(FPS_OPTS[frame_rate_shown(st)])); break;
+    case BL_SET_BUTTONS: snprintf(out, cap, "%s", bl_str(BUTTONS_OPTS[c->buttons == BL_BUTTONS_PS3])); break;
+    case BL_SET_STICK: snprintf(out, cap, "%s", bl_str(STICK_OPTS[c->stick == BL_STICK_LOW])); break;
     case BL_SET_STATS: snprintf(out, cap, "%s", bl_str(ONOFF_OPTS[c->stats != BL_STATS_OFF])); break;
     case BL_SET_LOGGING: snprintf(out, cap, "%s", bl_str(ONOFF_OPTS[c->logging ? 1 : 0])); break;
     case BL_SET_ACCOUNT: snprintf(out, cap, "%s", st->account_user[0] ? st->account_user : bl_str(BL_S_NOT_SET)); break;
@@ -308,7 +322,8 @@ static void draw_panel(BlFrame *f, const BlSettingsState *st)
                 bl_segments_greyed(f, right, y, FPS_OPTS, 2, frame_rate_shown(st), st->exe_untested ? 2u : 0u);
                 continue;
             }
-            const BlStringId *opts = st->item == BL_SET_ONLINE ? (r == 0 ? MODE_OPTS : SIGNIN_OPTS) : ONOFF_OPTS;
+            const BlStringId *opts = st->item == BL_SET_ONLINE ? (r == 0 ? MODE_OPTS : SIGNIN_OPTS)
+                                   : st->item == BL_SET_BUTTONS ? BUTTONS_OPTS : st->item == BL_SET_STICK ? STICK_OPTS : ONOFF_OPTS;
             bl_segments(f, right, y, opts, count, v ? (*v < count ? *v : count - 1) : 0);
             continue;
         }
@@ -338,6 +353,18 @@ static void draw_panel(BlFrame *f, const BlSettingsState *st)
         char note[400];
         bl_settings_note(st, BL_SET_FRAMERATE, note, sizeof note);
         bl_note(f, px + 44, y + 6, pw - 88, note, st->message == BL_S_FRAMERATE_UNTESTED ? BL_RGB_AMBER : 0xA9BBDC, BL_FONT_NOTE);
+        break;
+    }
+    case BL_SET_BUTTONS: {
+        char note[400];
+        bl_settings_note(st, BL_SET_BUTTONS, note, sizeof note);
+        bl_note(f, px + 44, y + 6, pw - 88, note, 0xA9BBDC, BL_FONT_NOTE);
+        break;
+    }
+    case BL_SET_STICK: {
+        char note[400];
+        bl_settings_note(st, BL_SET_STICK, note, sizeof note);
+        bl_note(f, px + 44, y + 6, pw - 88, note, 0xA9BBDC, BL_FONT_NOTE);
         break;
     }
     case BL_SET_STATS: {

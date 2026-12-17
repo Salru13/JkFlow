@@ -673,7 +673,7 @@ for name in ("ntdll", "win32u", "wineserver", "wowprospero", "wineps5", "libfree
                                                               "crypt32", "dwrite", "secur32") else set())
         entry["title_unbound"] = sorted((imports & exports("libkernel_sys.so")) - provided)
         # Nor does it get the WebKit process's libraries: ws2_32's getaddrinfo,
-        # bound to libScePosixForWebKit, jumped to 0 in GTA IV (measured).
+        # bound to libScePosixForWebKit, jumped to 0 in another title (measured).
         entry["webkit_unbound"] = sorted((imports & webkit_exports) - provided)
         # The kernel kills a title that executes a syscall instruction outside
         # libkernel (measured: SYSTEM_ILLEGAL_FUNCTION_CALL). Wine's dispatchers

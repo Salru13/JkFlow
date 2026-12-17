@@ -17,6 +17,8 @@
 #include "bl_strings.h"
 #include "bl_sha256.h"
 #include "bl_png.h"
+#include "bl_release.h"
+#include "bl_sign.h"
 #include "bl_test.h"
 
 #include <fcntl.h>
@@ -1142,6 +1144,223 @@ static void test_settings_frame_rate_flow(void)
     CHECK(strstr(slurp(P.state, BL_EVENTS_FILE), "frame_rate=60") != NULL);
 }
 
+/* JkFlow 1.01: Settings > Button icons. The engine client (c988, texswap260)
+ * swaps in the PS3 atlas when <game>/buttons-ps3.dds exists (or with
+ * DXVK_PS4_BUTTONS=ps3). The title env has no room left in the worst case
+ * (test_frame_rate_env_fits_worst_case), so Play copies the package's file
+ * into the game folder for PlayStation and deletes it for PC: no env line. */
+#define DDS_TEXT "DDS PS3 atlas"
+static void buttons_play(const char *buttons, int package_has_file, char *events, size_t cap)
+{
+    world(1, 1);
+    save_account();
+    if (package_has_file) put(files, "buttons-ps3.dds", DDS_TEXT);
+    char ini[200];
+    snprintf(ini, sizeof ini, "[game]\nbuttons = %s\n", buttons);
+    put(P.state, "launcher.ini", ini);
+    static const uint32_t play[] = { X };
+    Fake k = fake(0); k.script = play; k.script_len = 1; k.max_ticks = 60;
+    BlServices s = world_services(&k);
+    CHECK_EQ(bl_frontend_run(&s, &play_d), 0);
+    CHECK_EQ(play_d.action, BL_START_GAME);
+    bl_session_first_frame();
+    bl_session_end_clean();
+    snprintf(events, cap, "%s", slurp(P.state, BL_EVENTS_FILE));
+    for (unsigned i = 0; i < play_d.env_count; i++) CHECK(strcmp(play_d.env[i].name, "DXVK_PS4_BUTTONS") != 0);
+}
+
+static void test_play_button_icons(void)
+{
+    char events[8192];
+    buttons_play("ps3", 1, events, sizeof events);
+    CHECK(exists(P.game, "buttons-ps3.dds"));
+    CHECK(!strcmp(slurp(P.game, "buttons-ps3.dds"), DDS_TEXT));
+    CHECK(strstr(events, "start: button icons PlayStation\n") != NULL);
+    unsigned with_ps = play_d.env_count;
+    /* PC: a file left from an earlier start is deleted. */
+    buttons_play("pc", 1, events, sizeof events);
+    put(P.game, "buttons-ps3.dds", DDS_TEXT);
+    CHECK(exists(P.game, "buttons-ps3.dds"));
+    static const uint32_t play[] = { X };
+    Fake k = fake(0); k.script = play; k.script_len = 1; k.max_ticks = 60;
+    BlServices s = world_services(&k);
+    CHECK_EQ(bl_frontend_run(&s, &play_d), 0);
+    CHECK_EQ(play_d.action, BL_START_GAME);
+    bl_session_first_frame();
+    bl_session_end_clean();
+    CHECK(!exists(P.game, "buttons-ps3.dds"));
+    CHECK(strstr(slurp(P.state, BL_EVENTS_FILE), "start: button icons PC\n") != NULL);
+    CHECK_EQ(play_d.env_count, with_ps);                      /* the same env either way */
+    /* PlayStation without the package file: Blur still starts, with PC icons. */
+    buttons_play("ps3", 0, events, sizeof events);
+    CHECK(!exists(P.game, "buttons-ps3.dds"));
+    CHECK(strstr(events, "start: button icons PC (buttons-ps3.dds missing)\n") != NULL);
+}
+
+/* JkFlow 1.01 uplift: the product libvulkan (vk-lift r2) reads its mask from
+ * <System>/rad.env. Play writes the mask VC ran on the console (0x4cd, Blur bench 2026-12-16);
+ * a stale or edited file is replaced, and a failed write only logs. */
+static void test_play_writes_vklift_mask(void)
+{
+    world(1, 1);
+    save_account();
+    put(P.root, "rad.env", "ORBIS_VKLIFT=0x2\n");
+    static const uint32_t play[] = { X };
+    Fake k = fake(0); k.script = play; k.script_len = 1; k.max_ticks = 60;
+    BlServices s = world_services(&k);
+    CHECK_EQ(bl_frontend_run(&s, &play_d), 0);
+    CHECK_EQ(play_d.action, BL_START_GAME);
+    bl_session_first_frame();
+    bl_session_end_clean();
+    CHECK(exists(P.root, "rad.env"));
+    CHECK(!strcmp(slurp(P.root, "rad.env"), "ORBIS_VKLIFT=0x4cd\n"));
+    CHECK(strstr(slurp(P.state, BL_EVENTS_FILE), "start: vklift 0x4cd\n") != NULL);
+    for (unsigned i = 0; i < play_d.env_count; i++) CHECK(strcmp(play_d.env[i].name, "ORBIS_VKLIFT") != 0);
+}
+
+/* Audit of PKG 298, finding 1: when the write fails (here: a folder where the
+ * temporary file goes), the file of an earlier start must not stay for the
+ * library to read. Blur still starts. */
+static void test_play_vklift_write_failure_removes_old_file(void)
+{
+    world(1, 1);
+    save_account();
+    put(P.root, "rad.env", "MESA_LOG_FILE=/data/x.log\nORBIS_VKLIFT=0x100\n");
+    put(P.root, "rad.env.tmp/keep", "in the way\n");
+    static const uint32_t play[] = { X };
+    Fake k = fake(0); k.script = play; k.script_len = 1; k.max_ticks = 60;
+    BlServices s = world_services(&k);
+    CHECK_EQ(bl_frontend_run(&s, &play_d), 0);
+    CHECK_EQ(play_d.action, BL_START_GAME);
+    bl_session_first_frame();
+    bl_session_end_clean();
+    CHECK(!exists(P.root, "rad.env"));
+    CHECK(strstr(slurp(P.state, BL_EVENTS_FILE), "start: vklift off (rad.env not written)\n") != NULL);
+    /* The old file cannot be removed either (a folder with something in it):
+     * the log says so, and Blur still starts. */
+    world(1, 1);
+    save_account();
+    put(P.root, "rad.env/keep", "in the way\n");
+    put(P.root, "rad.env.tmp/keep", "in the way\n");
+    Fake k2 = fake(0); k2.script = play; k2.script_len = 1; k2.max_ticks = 60;
+    BlServices s2 = world_services(&k2);
+    CHECK_EQ(bl_frontend_run(&s2, &play_d), 0);
+    CHECK_EQ(play_d.action, BL_START_GAME);
+    bl_session_first_frame();
+    bl_session_end_clean();
+    CHECK(strstr(slurp(P.state, BL_EVENTS_FILE), "start: vklift off (rad.env not written, old file not removed)\n") != NULL);
+}
+
+/* JkFlow 1.01: Settings > Stick dead zone. The engine client (stick101) lowers
+ * Blur's own stick dead zone from 25% to the percent in <game>/stick-deadzone.txt
+ * (or DXVK_PS4_STICK_DEADZONE). As for the button icons the title env has no
+ * room for another line, so Play writes the file for Low and deletes it for
+ * Original: no env line. */
+static void stick_play(const char *stick, char *events, size_t cap)
+{
+    world(1, 1);
+    save_account();
+    char ini[200];
+    snprintf(ini, sizeof ini, "[game]\nstick_deadzone = %s\n", stick);
+    put(P.state, "launcher.ini", ini);
+    put(P.game, "stick-deadzone.txt", "7\n");                 /* left from an earlier start */
+    static const uint32_t play[] = { X };
+    Fake k = fake(0); k.script = play; k.script_len = 1; k.max_ticks = 60;
+    BlServices s = world_services(&k);
+    CHECK_EQ(bl_frontend_run(&s, &play_d), 0);
+    CHECK_EQ(play_d.action, BL_START_GAME);
+    bl_session_first_frame();
+    bl_session_end_clean();
+    snprintf(events, cap, "%s", slurp(P.state, BL_EVENTS_FILE));
+    for (unsigned i = 0; i < play_d.env_count; i++) CHECK(strcmp(play_d.env[i].name, "DXVK_PS4_STICK_DEADZONE") != 0);
+}
+
+static void test_play_stick_deadzone(void)
+{
+    char events[8192];
+    stick_play("low", events, sizeof events);
+    CHECK(exists(P.game, "stick-deadzone.txt"));
+    CHECK(!strcmp(slurp(P.game, "stick-deadzone.txt"), "10\n"));
+    CHECK(strstr(events, "start: stick dead zone Low (10%)\n") != NULL);
+    unsigned with_low = play_d.env_count;
+    /* Original: the file is deleted, Blur keeps its own 25%. */
+    stick_play("original", events, sizeof events);
+    CHECK(!exists(P.game, "stick-deadzone.txt"));
+    CHECK(strstr(events, "start: stick dead zone Original (25%)\n") != NULL);
+    CHECK_EQ(play_d.env_count, with_low);                     /* the same env either way */
+    /* No key in launcher.ini (a 1.00 file): Original. */
+    world(1, 1);
+    save_account();
+    put(P.game, "stick-deadzone.txt", "10\n");
+    static const uint32_t play[] = { X };
+    Fake k = fake(0); k.script = play; k.script_len = 1; k.max_ticks = 60;
+    BlServices s = world_services(&k);
+    CHECK_EQ(bl_frontend_run(&s, &play_d), 0);
+    CHECK_EQ(play_d.action, BL_START_GAME);
+    bl_session_first_frame();
+    bl_session_end_clean();
+    CHECK(!exists(P.game, "stick-deadzone.txt"));
+}
+
+/* The Official Build badge (owner decision 2026-12-17): the launcher checks
+ * <app root>/jkflow-files/release.sig (app root: the parent of blur-files)
+ * and shows the result on Start; Play starts the game in every state. */
+static int release_run(const unsigned char *pk)
+{
+    /* Start shown, no press: the badge state Start drew */
+    static const uint32_t none[] = { 0 };
+    Fake look = fake(0); look.script = none; look.script_len = 1; look.quit_at = 20;
+    BlServices s = world_services(&look);
+    s.release_pk = pk;
+    BlDecision d;
+    bl_start_last_status.release = -1;
+    CHECK_EQ(bl_frontend_run(&s, &d), 0);
+    CHECK_EQ(d.action, BL_LEAVE_HOME);
+    int shown = bl_start_last_status.release;
+    /* Play: starts the game in every state (never blocked) */
+    static const uint32_t play[] = { X };
+    Fake k = fake(0); k.script = play; k.script_len = 1; k.max_ticks = 60;
+    s = world_services(&k);
+    s.release_pk = pk;
+    CHECK_EQ(bl_frontend_run(&s, &d), 0);
+    CHECK_EQ(d.action, BL_START_GAME);
+    bl_session_first_frame();
+    bl_session_end_clean();
+    return shown;
+}
+
+static void test_release_badge_states(void)
+{
+    static const char *const rels[] = { "blur-files/manifest.txt", "blur-files/d3d9_blur_dxvk.dll", "blur-files/buttons-ps3.dds" };
+    test_keys();
+    /* signed and unchanged: official */
+    world(1, 1);
+    put(files, "buttons-ps3.dds", "DDS");
+    sign_release(root, rels, 3, 1);
+    CHECK_EQ(release_run(test_pk), BL_REL_OFFICIAL);
+    CHECK(strstr(slurp(P.state, BL_EVENTS_FILE), "release: official files=3 changed=0 build=JkFlow test") != NULL);
+    /* the same package under the JkFlow key compiled in: not official */
+    CHECK_EQ(release_run(NULL), BL_REL_UNOFFICIAL);
+    /* one listed file changed: changed, still plays */
+    put(files, "buttons-ps3.dds", "DDS changed");
+    CHECK_EQ(release_run(test_pk), BL_REL_CHANGED);
+    CHECK(strstr(slurp(P.state, BL_EVENTS_FILE), "release: changed files=3 changed=1") != NULL);
+    /* not signed: unofficial, still plays */
+    world(1, 1);
+    put(files, "buttons-ps3.dds", "DDS");
+    sign_release(root, rels, 3, 0);
+    CHECK_EQ(release_run(test_pk), BL_REL_UNOFFICIAL);
+    CHECK(strstr(slurp(P.state, BL_EVENTS_FILE), "release: unofficial files=0") != NULL);
+    /* no package files folder: unofficial */
+    static const uint32_t none[] = { 0 };
+    Fake k = fake(BL_READY_NO_GAME); k.script = none; k.script_len = 1; k.quit_at = 20;
+    BlServices s = services(&k);
+    s.release_pk = test_pk;
+    BlDecision d;
+    CHECK_EQ(bl_frontend_run(&s, &d), 0);
+    CHECK_EQ(bl_start_last_status.release, BL_REL_UNOFFICIAL);
+}
+
 int main(void)
 {
     RUN(test_carousel_navigation);
@@ -1173,9 +1392,14 @@ int main(void)
     RUN(test_tested_exe_frame_rate_30);
     RUN(test_tested_exe_frame_rate_60);
     RUN(test_frame_rate_env_fits_worst_case);
+    RUN(test_play_button_icons);
+    RUN(test_play_stick_deadzone);
+    RUN(test_play_writes_vklift_mask);
+    RUN(test_play_vklift_write_failure_removes_old_file);
     RUN(test_settings_frame_rate_flow);
     RUN(test_play_resets_dxn_stage);
     RUN(test_launcher_start_removes_prefill);
+    RUN(test_release_badge_states);
     char cmd[400]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", root); sh(cmd);
     bl_exe_expected_sha = BL_TESTED_EXE_SHA;
     return bl_test_report("test_frontend");

@@ -239,6 +239,22 @@ typedef enum BlStringId {
     BL_S_NOTE_FPS30,
     BL_S_NOTE_FPS60,
     BL_S_FRAMERATE_UNTESTED, /* not the tested Blur.exe: 30 FPS only */
+    BL_S_SET_BUTTONS,        /* Settings > Button icons (JkFlow 1.01) */
+    BL_S_PANEL_BUTTONS,
+    BL_S_BAND_BUTTONS,
+    BL_S_ROW_BUTTONS,
+    BL_S_OPT_PC,
+    BL_S_OPT_PLAYSTATION,
+    BL_S_NOTE_BUTTONS_PC,
+    BL_S_NOTE_BUTTONS_PS,
+    BL_S_SET_STICK,          /* Settings > Stick dead zone (JkFlow 1.01) */
+    BL_S_PANEL_STICK,
+    BL_S_BAND_STICK,
+    BL_S_ROW_STICK,
+    BL_S_OPT_STICK_ORIGINAL,
+    BL_S_OPT_STICK_LOW,
+    BL_S_NOTE_STICK_ORIGINAL,
+    BL_S_NOTE_STICK_LOW,
     BL_S_GAME_NOT_FOUND,     /* audit 5: Start band with no game; {square} is the Help key cap */
     BL_S_HINT_HELP_FOLDER,   /* audit 24: Square on the offline Patch choice */
     BL_S_DL_NO_CONNECTION,   /* audit 8: download results; {square} {cross} are key caps */
@@ -261,6 +277,10 @@ typedef enum BlStringId {
     BL_S_PATCH_DONE_ASK,     /* owner finding 38: the one-button dialog after a successful Patch */
     BL_S_PATCH_DONE_ASK_ONLINE,
     BL_S_DIALOG_BACK_TO_START,
+    /* The release badge, bottom right of Start (owner decision 2026-12-17; never blocks Play) */
+    BL_S_RELEASE_OFFICIAL,
+    BL_S_RELEASE_CHANGED,
+    BL_S_RELEASE_UNOFFICIAL,
     BL_S_COUNT
 } BlStringId;
 

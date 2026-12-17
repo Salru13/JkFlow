@@ -539,6 +539,10 @@ static void test_settings_confirm_and_hide(void)
     CHECK(!bl_settings_listed(&st, BL_SET_ACCOUNT));
     CHECK_EQ(st.item, BL_SET_FRAMERATE);
     bl_settings_input(&st, BL_PAD_DOWN, &f);
+    CHECK_EQ(st.item, BL_SET_BUTTONS);
+    bl_settings_input(&st, BL_PAD_DOWN, &f);
+    CHECK_EQ(st.item, BL_SET_STICK);
+    bl_settings_input(&st, BL_PAD_DOWN, &f);
     CHECK_EQ(st.item, BL_SET_STATS);
     bl_settings_input(&st, BL_PAD_DOWN, &f);
     CHECK_EQ(st.item, BL_SET_LOGGING);

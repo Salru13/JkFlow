@@ -1,0 +1,52 @@
+--- a/prospero/native/wine64_main.c
++++ b/prospero/native/wine64_main.c
+@@ -69,6 +69,7 @@
+ #include <unistd.h>
+ /* BLUR launcher UI (launcher/src): Start, Patch, Settings, About and the loader. */
+ #include "bl_frontend.h"
++#include "bl_fs.h"
+ #include "bl_loader.h"
+ #include "bl_ui.h"
+ #include "bl_clock.h"
+@@ -1778,31 +1779,22 @@
+ }
+ 
+ /* The launcher's dxvk.conf (model-base.ini [dxvk.conf]) at <root>/cache/dxvk.conf,
+- * where DXVK_CONFIG_FILE points: written only when it differs, atomically. */
++ * where DXVK_CONFIG_FILE points: written only when it differs, atomically.
++ * When it cannot be written the old file is removed (audit of PKG 298,
++ * finding 6): DXVK reads this start's text or its own defaults, never a
++ * file left or edited earlier. put: 1 written, 0 unchanged, -1 no file now,
++ * -2 not written and the old one is still there (bl_fs_put_exact). */
+ static void blur_write_dxvk_conf(void)
+ {
+-    char dir[160], path[192], temp[208], old[sizeof(blur_decision.dxvk_conf)];
++    char dir[160], path[192];
+     const char *text = blur_decision.dxvk_conf;
+-    size_t n = strlen(text), got = 0;
+-    int fd, ok = 0;
+-    if (!n) return;
++    size_t n = strlen(text);
++    int put;
+     snprintf(dir, sizeof(dir), "%s/cache", library_root);
+     snprintf(path, sizeof(path), "%s/dxvk.conf", dir);
+-    snprintf(temp, sizeof(temp), "%s.new", path);
+     (void)mkdir(dir, 0777);
+-    if ((fd = open(path, O_RDONLY)) >= 0) {
+-        ssize_t r;
+-        while (got < sizeof(old) && (r = read(fd, old + got, sizeof(old) - got)) > 0) got += (size_t)r;
+-        close(fd);
+-        if (got == n && !memcmp(old, text, n)) { PS5LOG_LOG("PW_WINE64 dxvk.conf unchanged"); return; }
+-    }
+-    if ((fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC, 0666)) >= 0) {
+-        ok = write(fd, text, n) == (ssize_t)n && fsync(fd) == 0;
+-        ok = close(fd) == 0 && ok;
+-        ok = ok && rename(temp, path) == 0;
+-        if (!ok) (void)unlink(temp);
+-    }
+-    PS5LOG_LOG("PW_WINE64 dxvk.conf written=%d bytes=%u", ok, (unsigned)n);
++    put = bl_fs_put_exact(path, text, n, 0644);
++    PS5LOG_LOG("PW_WINE64 dxvk.conf put=%d bytes=%u", put, (unsigned)n);
+ }
+ 
+ /* The title's own stop screen (review findings 1 and 3): "blur didn't

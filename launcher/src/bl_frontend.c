@@ -21,6 +21,8 @@
 #include "bl_paths.h"
 #include "bl_patcher.h"
 #include "bl_profile.h"
+#include "bl_release.h"
+#include "bl_release_key.h"
 #include "bl_screens.h"
 #include "bl_session.h"
 #include "bl_sha256.h"
@@ -889,6 +891,57 @@ static int compose(Ui *u, BlDecision *out)
         }
         bl_events_log(BL_E_INFO, "start: frame rate %s", untested ? "30 (untested exe)" : lock ? "60" : "30");
     }
+    /* Settings > Button icons (JkFlow 1.01): the engine client (texswap260)
+     * draws the PS3 icons when <game>/buttons-ps3.dds exists. No env line:
+     * the title env has no room left in the worst case. A missing package
+     * file or a failed copy only means PC icons; Blur still starts. */
+    if (GAME(u)) {
+        char dst[700];
+        if (snprintf(dst, sizeof dst, "%s/%s", GAME(u), BL_BUTTONS_FILE) < (int)sizeof dst) {
+            const char *how = "PC";
+            unlink(dst);
+            if (u->cfg.buttons == BL_BUTTONS_PS3) {
+                char src[700];
+                how = "PC (" BL_BUTTONS_FILE " missing)";
+                if (s->package_files_dir && snprintf(src, sizeof src, "%s/%s", s->package_files_dir, BL_BUTTONS_FILE) < (int)sizeof src &&
+                    bl_fs_exists(src)) {
+                    if (bl_fs_copy(src, dst, 0644) == 0) how = "PlayStation";
+                    else { unlink(dst); how = "PC (copy failed)"; }
+                }
+            }
+            bl_events_log(BL_E_INFO, "start: button icons %s", how);
+        }
+    }
+    /* Settings > Stick dead zone (JkFlow 1.01): Blur ignores the first 25% of
+     * stick travel; for Low the engine client (stick101) sets the percent in
+     * <game>/stick-deadzone.txt instead. No env line, as above. A file that
+     * could not be written only means Blur's own dead zone; Blur still starts. */
+    if (GAME(u)) {
+        char dst[700];
+        if (snprintf(dst, sizeof dst, "%s/%s", GAME(u), BL_STICK_FILE) < (int)sizeof dst) {
+            const char *how = "Original (25%)";
+            unlink(dst);
+            if (u->cfg.stick == BL_STICK_LOW) {
+                static const char text[] = BL_STICK_LOW_PERCENT "\n";
+                if (bl_fs_write_atomic(dst, text, sizeof text - 1, 0644) == 0) how = "Low (" BL_STICK_LOW_PERCENT "%)";
+                else { unlink(dst); how = "Original (25%, " BL_STICK_FILE " not written)"; }
+            }
+            bl_events_log(BL_E_INFO, "start: stick dead zone %s", how);
+        }
+    }
+    /* JkFlow 1.01 uplift: vk-lift mask for the product libvulkan. A failed
+     * write leaves the library at stock behaviour; Blur still starts. The old
+     * file must not stay then (audit of PKG 298, finding 1): what the library
+     * reads is what this start wrote, or nothing. */
+    if (u->have_root) {
+        char rad[200];
+        static const char line[] = "ORBIS_VKLIFT=" BL_VKLIFT_MASK "\n";
+        int put = snprintf(rad, sizeof rad, "%s/%s", u->paths.root, BL_VKLIFT_FILE) < (int)sizeof rad
+                      ? bl_fs_put_exact(rad, line, sizeof line - 1, 0644) : BL_FS_EXACT_STUCK;
+        if (put >= 0) bl_events_log(BL_E_INFO, "start: vklift %s", BL_VKLIFT_MASK);
+        else bl_events_log(BL_E_INFO, put == BL_FS_EXACT_NONE ? "start: vklift off (rad.env not written)"
+                                                              : "start: vklift off (rad.env not written, old file not removed)");
+    }
     /* Finding 19 L6: the native client's dxn_stage.txt (game folder) only
      * grows; each start begins it again. dxn_arm.txt is a different file. */
     if (GAME(u)) {
@@ -1034,6 +1087,22 @@ int bl_frontend_run(const BlServices *s, BlDecision *out)
         } else if (end == BL_SESSION_ABNORMAL) {
             bl_events_log(BL_E_SESSION_ABNORMAL, "session first frame %s did not end normally (%d in a row)", when, abnormal);
         }
+    }
+    {   /* The Official Build badge (owner decision 2026-12-17): information
+         * only, it never changes what the launcher or the game does. */
+        BlRelease rel;
+        char app[sizeof u->paths.root + 64], cache[sizeof u->paths.state + 32] = "";
+        if (u->state_dir[0] && snprintf(cache, sizeof cache, "%s/release-hash-cache.txt", u->state_dir) >= (int)sizeof cache) cache[0] = 0;
+        bl_release_hash_cache = cache[0] ? cache : NULL;
+        if (bl_release_app_root(s->package_files_dir, app, sizeof app) == 0)
+            bl_release_verify(app, s->release_pk ? s->release_pk : BL_RELEASE_PK, &rel);
+        else
+            bl_release_verify(NULL, NULL, &rel);
+        u->status.release = (int)rel.state;
+        bl_events_log(BL_E_INFO, "release: %s files=%d changed=%d build=%s key=%s", bl_release_word(&rel), rel.files,
+                      rel.changed, rel.version ? rel.version : "-", rel.key_id ? rel.key_id : "-");
+        logf_ui(u, "release: %s files=%d changed=%d", bl_release_word(&rel), rel.files, rel.changed);
+        bl_release_hash_cache = NULL;                    /* cache points into this block */
     }
     refresh_status(u, 1);
     uint64_t last_refresh = s->now_ns(s->ctx);

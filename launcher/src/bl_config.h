@@ -21,6 +21,12 @@ typedef enum BlRenderer { BL_RENDERER_NATIVE = 0, BL_RENDERER_COMPATIBLE } BlRen
 /* Settings > Frame rate ([game] frame_rate): 30 (default) or 60. The race
  * lock the engine gets at Play follows it for the tested Blur.exe only. */
 typedef enum BlFrameRate { BL_FPS_30 = 0, BL_FPS_60 } BlFrameRate;
+/* Settings > Button icons ([game] buttons, JkFlow 1.01): pc (default) or ps3,
+ * the PS3 symbols swapped in by the engine client (texswap260). */
+typedef enum BlButtons { BL_BUTTONS_PC = 0, BL_BUTTONS_PS3 } BlButtons;
+/* Settings > Stick dead zone ([game] stick_deadzone, JkFlow 1.01): original
+ * (default, Blur's own 25%) or low (10%), set by the engine client (stick101). */
+typedef enum BlStick { BL_STICK_ORIGINAL = 0, BL_STICK_LOW } BlStick;
 
 typedef struct BlConfig {
     int schema;
@@ -34,6 +40,8 @@ typedef struct BlConfig {
     BlStats stats;
     BlRenderer renderer;
     BlFrameRate frame_rate;
+    BlButtons buttons;
+    BlStick stick;
 } BlConfig;
 
 void bl_config_defaults(BlConfig *c);

@@ -101,6 +101,38 @@ int bl_fs_write_atomic(const char *path, const void *data, size_t n, unsigned mo
     return commit_tmp(tmp, path);
 }
 
+/* 1 when the regular file at path holds exactly these n bytes. */
+static int holds_exactly(const char *path, const char *data, size_t n)
+{
+    struct stat st;
+    char buf[256];
+    size_t at = 0;
+    int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) return 0;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (uint64_t)st.st_size != (uint64_t)n) { close(fd); return 0; }
+    while (at < n) {
+        size_t want = n - at < sizeof buf ? n - at : sizeof buf;
+        ssize_t r = read(fd, buf, want);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0 || memcmp(buf, data + at, (size_t)r) != 0) { close(fd); return 0; }
+        at += (size_t)r;
+    }
+    char extra;
+    ssize_t more = read(fd, &extra, 1);
+    close(fd);
+    return more == 0;
+}
+
+int bl_fs_put_exact(const char *path, const void *data, size_t n, unsigned mode)
+{
+    if (!path) return BL_FS_EXACT_STUCK;
+    if (n) {
+        if (holds_exactly(path, data, n)) return BL_FS_EXACT_SAME;
+        if (bl_fs_write_atomic(path, data, n, mode) == 0) return BL_FS_EXACT_WRITTEN;
+    }
+    return unlink(path) == 0 || errno == ENOENT ? BL_FS_EXACT_NONE : BL_FS_EXACT_STUCK;
+}
+
 int bl_fs_copy(const char *from, const char *to, unsigned mode)
 {
     char tmp[1024];

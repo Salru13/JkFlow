@@ -26,6 +26,15 @@ int bl_fs_sync_dir_default(const char *dir);
 long bl_fs_read(const char *path, char *buf, size_t cap);
 /* Atomic write of n bytes with the given mode (e.g. 0644, 0600). 0 ok. */
 int bl_fs_write_atomic(const char *path, const void *data, size_t n, unsigned mode);
+/* For a file something else reads as a setting (rad.env, dxvk.conf): after
+ * this call path holds exactly these n bytes or does not exist. The file is
+ * left alone when it already holds them, else written atomically; when that
+ * fails the old file is removed, so a stale or edited one is never read in
+ * its place. n 0: the file is removed. Returns BL_FS_EXACT_SAME,
+ * BL_FS_EXACT_WRITTEN, BL_FS_EXACT_NONE (no file now) or BL_FS_EXACT_STUCK
+ * (not written and what is at path could not be removed). */
+enum { BL_FS_EXACT_SAME = 0, BL_FS_EXACT_WRITTEN = 1, BL_FS_EXACT_NONE = -1, BL_FS_EXACT_STUCK = -2 };
+int bl_fs_put_exact(const char *path, const void *data, size_t n, unsigned mode);
 /* Atomic copy of a file. 0 ok. */
 int bl_fs_copy(const char *from, const char *to, unsigned mode);
 /* SHA-256 and size of a file. 0 ok, -1 missing or unreadable. */

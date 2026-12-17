@@ -1,4 +1,18 @@
-# Wine PS4 runtime (JkFlow 1.00)
+# Wine PS4 runtime (JkFlow 1.01)
+
+JkFlow 1.01 ships the same Wine PS4 runtime as JkFlow 1.00: no Wine module,
+Wine DLL or prefix seed file changed. Everything below was written for 1.00
+and is still valid for 1.01, except three files that are not Wine:
+
+- `sce_module/libvulkan.prx` (Mesa) is new, see `mesa/` of this repository;
+- the copy of the 1.00 `libvulkan.prx` in `win/wine/lib/wine/x86_64-unix/`
+  was never loaded and is removed in 1.01;
+- `dxvknative.prx` (Native DXVK, in `sce_module/` and
+  `win/wine/lib/wine/x86_64-unix/`) is new.
+
+`runtime-files.tsv` and the table in `BUILD.md` list the 1.01 files. The
+title changes of 1.01 are in `title/` of this repository.
+
 
 This folder is the corresponding source of the Wine-based PS4 runtime shipped
 in JkFlow 1.00 (LGPL-2.1-or-later): the Unix-side modules in `sce_module/`
@@ -19,4 +33,4 @@ What is not complete is listed under "Gaps" in `BUILD.md`.
 | `build/` | The build scripts of every build stage of the shipped modules, as they were run (build-host paths replaced by `$JKFLOW_BUILD_ROOT`), and the build entries of the base title tree and of the JkFlow 1.00 title (`build/title/`). |
 | `tools/paths_clean.py` | The post-link path clean of the Wine modules (steps paths6 and paths6b). |
 | `BUILD.md` | How each shipped module was built, the post-link steps, and a table of every module with its SHA-256 in the package, its source patches and how far the published source has been checked against it. |
-| `runtime-files.tsv` | Every file of the package's `win/wine/` tree (1775 files) with its SHA-256 as shipped in JkFlow 1.00 and its origin. |
+| `runtime-files.tsv` | Every file of the package's `win/wine/` tree (1774 files in 1.01) with its SHA-256 as shipped and its origin. |

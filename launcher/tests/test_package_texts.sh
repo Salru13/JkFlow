@@ -53,7 +53,11 @@ none "$pkg/THIRD_PARTY.md" '^\| the launcher .*All rights reserved' "THIRD_PARTY
 
 # Source offer (finding 23/24).
 none "$pkg/SOURCES.txt" '[Tt]o confirm at package freeze' "SOURCES.txt still has the open freeze block"
-need "$pkg/SOURCES.txt" '^Source: https://github\.com/Salru13/JkFlow [(]tag v1\.00[)]$' "SOURCES.txt: the real source link (audit 3)"
+need "$pkg/SOURCES.txt" '^Source: https://github\.com/Salru13/JkFlow [(]tag v1\.01[)]$' "SOURCES.txt: the real source link (audit 3)"
+# Audit of PKG 298, finding 11: 1.01 ships the vk-lift Vulkan driver; the Mesa paragraph says so.
+need "$pkg/SOURCES.txt" 'since JkFlow 1\.01' "SOURCES.txt: the 1.01 Mesa changes (PKG 298 audit 11)"
+need "$pkg/SOURCES.txt" 'merge requests 43481, 44898 and 45376' "SOURCES.txt: the upstream Mesa changes ported for 1.01"
+none "$pkg/SOURCES.txt" 'tag v1\.00' "SOURCES.txt still names the 1.00 tag"
 none "$pkg/SOURCES.txt" '<release repository' "SOURCES.txt still has the placeholder"
 none "$pkg/SOURCES.txt" 'LEAD:' "SOURCES.txt still has an internal note"
 for f in "$pkg/LICENSE" "$pkg/THIRD_PARTY.md" "$pkg/README-player.md"; do none "$f" 'LEAD:' "$f has an internal note"; done

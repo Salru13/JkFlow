@@ -1135,6 +1135,28 @@ uint64_t bl_start_key(const BlStartState *st, const BlStatus *status)
     return bl_hash_bytes(h, status, sizeof *status);
 }
 
+/* The release badge: bl_release.h states, kept as ints here (0 unofficial, 1 official, 2 changed). */
+BlStringId bl_release_badge(int release)
+{
+    return release == 1 ? BL_S_RELEASE_OFFICIAL : release == 2 ? BL_S_RELEASE_CHANGED : BL_S_RELEASE_UNOFFICIAL;
+}
+
+/* Bottom right, on the hint row, right edge under the top bar's status
+ * items: a cyan dot and light text when official, a grey dot and dim text
+ * otherwise. */
+void bl_release_badge_draw(BlFrame *f, int release)
+{
+    const char *s = bl_str(bl_release_badge(release));
+    int official = release == 1;
+    int w = bl_text_width(BL_FONT_NOTE, s), cy = (int)f->height - 68 - 18;
+    int x = BAR_R - 26 - w;
+    bl_text(f, BL_FONT_NOTE, x, cy - bl_font_line_height(BL_FONT_NOTE) / 2, s, official ? 0xE8F0FF : 0xA9BBDC);
+    uint32_t c = official ? BL_RGB_CYAN : 0x5D7486;
+    x -= 18;
+    if (official) bl_glow_dot(f, x, cy, 14, c, 160);
+    bl_round_rect(f, x - 7, cy - 7, 14, 14, 7, c, c, 255, c, 0, 0, 0);
+}
+
 int bl_start_last_band = -1;
 BlStatus bl_start_last_status;
 float bl_start_last_pos;
@@ -1179,7 +1201,7 @@ static void card_order(const BlStartState *st, int *order)
 }
 
 /* The cached way; 0 when it cannot be used (f then holds nothing useful). */
-static int start_draw_cached(BlFrame *f, const BlStartState *st, const BlTopItem *items, int n)
+static int start_draw_cached(BlFrame *f, const BlStartState *st, const BlTopItem *items, int n, int status_release)
 {
     if (!frame_cacheable(f) || f->width < 1280 || f->height < 1000 || st->focus < 0 || st->focus >= BL_CARD_COUNT) return 0;
     const char *band = bl_str((BlStringId)st->band);
@@ -1234,6 +1256,7 @@ static int start_draw_cached(BlFrame *f, const BlStartState *st, const BlTopItem
         else sprite_slide(f, sa[i], card_box(&geo, c, ka_of[i]), sb[i], card_box(&geo, c, kb_of[i]), tt[i]);
     }
     bl_band_text(f, band);
+    bl_release_badge_draw(f, status_release);
     return 1;
 }
 
@@ -1248,7 +1271,7 @@ void bl_start_draw(BlFrame *f, const BlStartState *st, const BlStatus *status)
     BlTopItem items[7];
     int n = start_items(status, items, net, sizeof net, pads, sizeof pads);
     bl_frame_key_set(f, bl_start_key(st, status));
-    if (!start_draw_cached(f, st, items, n)) {
+    if (!start_draw_cached(f, st, items, n, status->release)) {
         bl_screen_background(f, BL_BG_START);
         bl_top_bar(f, CARD_ICON[st->focus], items, n);
         int order[BL_CARD_COUNT];
@@ -1259,6 +1282,7 @@ void bl_start_draw(BlFrame *f, const BlStartState *st, const BlStatus *status)
         }
         bl_band(f, bl_str((BlStringId)st->band));
         bl_hints(f, START_HINTS, 3);
+        bl_release_badge_draw(f, status->release);
     }
     /* No build label (owner finding 6, 2026-11-15): the build id is in
      * events.log and the support bundle only. */

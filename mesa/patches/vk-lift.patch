@@ -1,0 +1,861 @@
+--- a/src/amd/vulkan/radv_cmd_buffer.c
++++ b/src/amd/vulkan/radv_cmd_buffer.c
+@@ -53,6 +53,30 @@
+ #include "util/simple_mtx.h"
+ #include "util/perf/u_trace.h"
+ 
++/* vk-lift S36 (upstream !45376 3dfa48003): radv_get_shader runs several times per draw; inline an
++ * unchanged copy here instead of calling across objects. */
++static inline struct radv_shader *
++radv_vklift_get_shader(struct radv_shader *const *shaders, mesa_shader_stage stage)
++{
++   if (stage == MESA_SHADER_VERTEX) {
++      if (shaders[MESA_SHADER_VERTEX])
++         return shaders[MESA_SHADER_VERTEX];
++      if (shaders[MESA_SHADER_TESS_CTRL])
++         return shaders[MESA_SHADER_TESS_CTRL];
++      if (shaders[MESA_SHADER_GEOMETRY])
++         return shaders[MESA_SHADER_GEOMETRY];
++   } else if (stage == MESA_SHADER_TESS_EVAL) {
++      if (!shaders[MESA_SHADER_TESS_CTRL])
++         return NULL;
++      if (shaders[MESA_SHADER_TESS_EVAL])
++         return shaders[MESA_SHADER_TESS_EVAL];
++      if (shaders[MESA_SHADER_GEOMETRY])
++         return shaders[MESA_SHADER_GEOMETRY];
++   }
++   return shaders[stage];
++}
++#define radv_get_shader radv_vklift_get_shader
++
+ enum {
+    RADV_PREFETCH_VBO_DESCRIPTORS = (1 << 0),
+    RADV_PREFETCH_VS = (1 << 1),
+@@ -769,6 +793,271 @@
+    state->dirty |= RADV_CMD_DIRTY_VS_PROLOG_STATE | RADV_CMD_DIRTY_VERTEX_BUFFER;
+ }
+ 
++
++/* ---------------------------------------------------------------------------------------------------------
++ * vk-lift (2026-12-09): knob-gated per-draw CPU cuts, ORBIS_VKLIFT bit mask, unset/0 = stock.
++ * 0x4 re-implements for Mesa 26.3 the idea of ps4-kit patches 0028 + 0032 (github.com/iHaiDeeZ/ps4-kit,
++ * MIT, Copyright 2026 ShiroKlein): a pipeline switch that keeps shaders neither binds nor emits them again.
++ * ------------------------------------------------------------------------------------------------------- */
++#define RADV_VKLIFT_GETENV   0x1u
++#define RADV_VKLIFT_SAMEPIPE 0x2u
++#define RADV_VKLIFT_SHADERS  0x4u
++#define RADV_VKLIFT_NOVBPF   0x8u
++#define RADV_VKLIFT_KEEPDESC 0x10u
++#define RADV_VKLIFT_STATS    0x100u
++#define RADV_VKLIFT_PGODUMP 0x200u /* vk-lift 0x200 PGODUMP: gen build writes radv-pgo.profraw */
++void radv_vklift_pgo_tick(void);
++#ifndef RADV_VKLIFT_PGO_ALWAYS /* gen build: -DRADV_VKLIFT_PGO_ALWAYS=1 (tick without the route) */
++#define RADV_VKLIFT_PGO_ALWAYS 0
++#endif
++#define RADV_VKLIFT_NOSHPF 0x80u   /* vk-lift r2 0x80: no CP-DMA L2 prefetch of graphics shaders */
++#define RADV_VKLIFT_NOCOUNT 0x400u /* vk-lift r2 0x400: orbis draw/bind counters per command buffer */
++static uint32_t radv_vklift_pf_keep = ~0u; /* ANDed into the graphics prefetch mask: 0 with 0x80 */
++extern uint64_t orbis_draws, orbis_desc_binds;
++#define RADV_VKLIFT_FASTEMIT 0x40u /* vk-lift 0x40 FASTEMIT: upstream !44898 draw fast path */
++static struct {
++   uint32_t draws, fast;
++} radv_vklift_fe_stats;
++#define RADV_VKLIFT_SAMEBIND 0x20u /* vk-lift 0x20 SAMEBIND: identical VB / dynamic-offset binds stay clean */
++static struct {
++   uint32_t vb_binds, vb_same, dyn_binds, dyn_same;
++} radv_vklift_sb_stats;
++
++static void
++radv_vklift_sb_tick(void)
++{
++   if (((radv_vklift_sb_stats.vb_binds + radv_vklift_sb_stats.dyn_binds) & 0xffff) != 0)
++      return;
++   mesa_loge("radv/vklift: samebind vb_binds=%u vb_same=%u dyn_binds=%u dyn_same=%u",
++             radv_vklift_sb_stats.vb_binds, radv_vklift_sb_stats.vb_same, radv_vklift_sb_stats.dyn_binds,
++             radv_vklift_sb_stats.dyn_same);
++}
++
++static int radv_vklift_flags_cached = -1;
++
++static uint32_t
++radv_vklift_flags_slow(void)
++{
++   const char *e = getenv("ORBIS_VKLIFT");
++   const uint32_t v = e ? (uint32_t)strtoul(e, NULL, 0) & 0x7fffffffu : 0;
++   radv_vklift_pf_keep = (v & RADV_VKLIFT_NOSHPF) ? 0u : ~0u; /* vk-lift r2 */
++   __atomic_store_n(&radv_vklift_flags_cached, (int)v, __ATOMIC_RELAXED);
++   if (v)
++      mesa_loge("radv/vklift: ORBIS_VKLIFT=0x%x", v); /* error level: radv.env runs MESA_LOG_LEVEL=error */
++   return v;
++}
++
++static inline uint32_t
++radv_vklift_flags(void)
++{
++   const int v = __atomic_load_n(&radv_vklift_flags_cached, __ATOMIC_RELAXED);
++   return v >= 0 ? (uint32_t)v : radv_vklift_flags_slow();
++}
++
++/* Per-game route (2026-12-10): libvulkan.prx and radv.env are shared by every title, so the knob
++ * cannot live there. The other title's server PRX (dxvknative, same process, same libc)
++ * setenv()s its DXVK_PS4_SERVER_ENV before it creates its VkDevice, and that title's server env
++ * carries DXVK_PS4_MAIN_SLICES_SELF; JkFlow does not. So, at command-buffer creation: if ORBIS_VKLIFT
++ * is unset AND that marker is set, the mask is read ONCE from VKLIFT_FILE and setenv()ed as ORBIS_VKLIFT
++ * (so ac_orbis_drm.c's own latch at the first submit sees it too), and the cached flags are re-read.
++ * Marker absent = two getenv calls per command-buffer creation and nothing else (JkFlow: stock).
++ * ORBIS_VKLIFT already set (radv.env) always wins; the file is never opened then. */
++#define RADV_VKLIFT_MARKER "DXVK_PS4_MAIN_SLICES_SELF"
++#define RADV_VKLIFT_FILE   "/dev/null/bld/confs/vklift.txt"
++/* vk-lift aclatch: ac_orbis_drm.c's ORBIS_VKLIFT latch (its init self-test reads it before this route). */
++extern int orbis_vklift_flags_cached;
++static int radv_vklift_route_done;
++
++static void
++radv_vklift_process_route(void)
++{
++   if (__atomic_load_n(&radv_vklift_route_done, __ATOMIC_RELAXED))
++      return;
++   if (getenv("ORBIS_VKLIFT") != NULL) {
++      __atomic_store_n(&radv_vklift_route_done, 1, __ATOMIC_RELAXED);
++      return;
++   }
++   if (getenv(RADV_VKLIFT_MARKER) == NULL)
++      return; /* not (yet) that title's process: look again at the next command buffer */
++   if (__atomic_exchange_n(&radv_vklift_route_done, 1, __ATOMIC_ACQ_REL))
++      return;
++   char buf[32] = {0};
++   FILE *f = fopen(RADV_VKLIFT_FILE, "r");
++   if (!f)
++      return;
++   const bool got = fgets(buf, sizeof(buf), f) != NULL;
++   fclose(f);
++   char *end = NULL;
++   const unsigned long v = got ? strtoul(buf, &end, 0) : 0;
++   if (!got || end == buf || v == 0 || v > 0x7fffffffu) {
++      mesa_loge("radv/vklift: %s present but holds no mask - knob stays off", RADV_VKLIFT_FILE);
++      return;
++   }
++   char val[16];
++   snprintf(val, sizeof(val), "0x%lx", v);
++   const int rc = setenv("ORBIS_VKLIFT", val, 0);
++   mesa_loge("radv/vklift: per-game route: %s set, ORBIS_VKLIFT=%s from %s (setenv rc=%d)", RADV_VKLIFT_MARKER, val,
++             RADV_VKLIFT_FILE, rc);
++   __atomic_store_n(&radv_vklift_flags_cached, -1, __ATOMIC_RELAXED);
++   __atomic_store_n(&orbis_vklift_flags_cached, -1, __ATOMIC_RELEASE); /* vk-lift aclatch: ac re-reads */
++}
++
++/* What the GPU's shader registers hold for this command buffer. Kept OUTSIDE struct radv_cmd_buffer so
++ * radv_cmd_buffer.h (shared by every other object in the archive) keeps its layout: radv_create_cmd_buffer
++ * is the only allocator and allocates this wrapper; vk_free of the cmd_buffer frees it (cmd is first). */
++struct radv_vklift_cmd_buffer {
++   struct radv_cmd_buffer cmd;
++   bool emitted_valid;
++   VkShaderStageFlags emitted_stages;
++   const struct radv_shader *emitted_gs_copy;
++   const struct radv_shader *emitted[MESA_VULKAN_SHADER_STAGES];
++   /* vk-lift r2 0x400: where the draw / set-bind counters go (globals, or the locals below) */
++   uint64_t *draw_sink, *dbind_sink;
++   uint64_t local_draws, local_dbinds;
++};
++
++static inline struct radv_vklift_cmd_buffer *
++radv_vklift(struct radv_cmd_buffer *cmd_buffer)
++{
++   return container_of(cmd_buffer, struct radv_vklift_cmd_buffer, cmd);
++}
++
++static struct {
++   uint32_t binds, same_handle, sh_all, sh_vs, sh_ps, sh_none, desc_kept, emit_full, emit_all_kept, emit_pre_kept,
++      emit_ps_kept;
++} radv_vklift_stats;
++
++static void
++radv_vklift_stats_tick(void)
++{
++   if ((++radv_vklift_stats.binds & 0xffff) != 0)
++      return;
++   mesa_loge("radv/vklift: binds=%u same_handle=%u would_keep all=%u vs=%u ps=%u none=%u desc_kept=%u "
++             "emit full=%u all_kept=%u pre_kept=%u ps_kept=%u",
++             radv_vklift_stats.binds, radv_vklift_stats.same_handle, radv_vklift_stats.sh_all,
++             radv_vklift_stats.sh_vs, radv_vklift_stats.sh_ps, radv_vklift_stats.sh_none,
++             radv_vklift_stats.desc_kept, radv_vklift_stats.emit_full, radv_vklift_stats.emit_all_kept,
++             radv_vklift_stats.emit_pre_kept, radv_vklift_stats.emit_ps_kept);
++}
++
++/* A stage whose shader stays needs no radv_bind_shader and no register emit: everything that sets up comes
++ * from the shader itself. Shaders whose setup depends on more than themselves (VS prolog, PS epilog,
++ * merged shaders compiled separately, mesh/task) are always bound and emitted again. */
++static inline bool
++radv_vklift_skippable(const struct radv_shader *shader, mesa_shader_stage stage)
++{
++   if (!shader || shader->info.merged_shader_compiled_separately)
++      return false;
++   switch (stage) {
++   case MESA_SHADER_VERTEX:
++      return !shader->info.vs.has_prolog;
++   case MESA_SHADER_FRAGMENT:
++      return !shader->info.ps.has_epilog;
++   case MESA_SHADER_TESS_CTRL:
++   case MESA_SHADER_TESS_EVAL:
++   case MESA_SHADER_GEOMETRY:
++      return true;
++   default:
++      return false;
++   }
++}
++
++static inline uint32_t
++radv_vklift_prefetch_bit(mesa_shader_stage stage)
++{
++   switch (stage) {
++   case MESA_SHADER_VERTEX:
++      return RADV_PREFETCH_VS;
++   case MESA_SHADER_TESS_CTRL:
++      return RADV_PREFETCH_TCS;
++   case MESA_SHADER_TESS_EVAL:
++      return RADV_PREFETCH_TES;
++   case MESA_SHADER_GEOMETRY:
++      return RADV_PREFETCH_GS;
++   case MESA_SHADER_FRAGMENT:
++      return RADV_PREFETCH_PS;
++   default:
++      return 0;
++   }
++}
++
++/* The values radv_CmdBindPipeline copies from the pipeline into the descriptor / push-constant state. */
++static inline bool
++radv_vklift_same_layout(const struct radv_pipeline *a, const struct radv_pipeline *b)
++{
++   return a->push_constant_size == b->push_constant_size &&
++          a->need_push_constants_upload == b->need_push_constants_upload &&
++          a->dynamic_offset_count == b->dynamic_offset_count &&
++          a->need_dynamic_descriptors_offset_addr == b->need_dynamic_descriptors_offset_addr &&
++          a->need_indirect_descriptors == b->need_indirect_descriptors;
++}
++
++/* Which register groups of the currently bound shaders the GPU already holds (0x4 only). */
++static void
++radv_vklift_kept_emitted(struct radv_cmd_buffer *cmd_buffer, bool *pre_rast_kept, bool *ps_kept)
++{
++   *pre_rast_kept = false;
++   *ps_kept = false;
++   if (!(radv_vklift_flags() & RADV_VKLIFT_SHADERS))
++      return;
++
++   const struct radv_vklift_cmd_buffer *l = radv_vklift(cmd_buffer);
++   if (!l->emitted_valid)
++      return;
++
++   const VkShaderStageFlags fs_bit = VK_SHADER_STAGE_FRAGMENT_BIT;
++   const VkShaderStageFlags now = cmd_buffer->state.active_stages & RADV_GRAPHICS_STAGE_BITS;
++   const VkShaderStageFlags then = l->emitted_stages;
++   const struct radv_shader *ps = cmd_buffer->state.shaders[MESA_SHADER_FRAGMENT];
++
++   *ps_kept = (now & fs_bit) && (then & fs_bit) && l->emitted[MESA_SHADER_FRAGMENT] == ps &&
++              radv_vklift_skippable(ps, MESA_SHADER_FRAGMENT);
++
++   if ((now & ~fs_bit) == 0 || (now & ~fs_bit) != (then & ~fs_bit) ||
++       l->emitted_gs_copy != cmd_buffer->state.gs_copy_shader)
++      return;
++   radv_foreach_stage (s, now & ~fs_bit) {
++      if (l->emitted[s] != cmd_buffer->state.shaders[s] || !radv_vklift_skippable(cmd_buffer->state.shaders[s], s))
++         return;
++   }
++   *pre_rast_kept = true;
++}
++
++static void
++radv_vklift_record_emitted(struct radv_cmd_buffer *cmd_buffer)
++{
++   struct radv_vklift_cmd_buffer *l = radv_vklift(cmd_buffer);
++   l->emitted_stages = cmd_buffer->state.active_stages & RADV_GRAPHICS_STAGE_BITS;
++   l->emitted_gs_copy = cmd_buffer->state.gs_copy_shader;
++   for (unsigned s = 0; s < MESA_VULKAN_SHADER_STAGES; s++)
++      l->emitted[s] = cmd_buffer->state.shaders[s];
++   l->emitted_valid = true;
++}
++
++static inline void
++radv_vklift_invalidate(struct radv_cmd_buffer *cmd_buffer)
++{
++   radv_vklift(cmd_buffer)->emitted_valid = false;
++}
++
++static bool
++radv_vklift_set_trace_enabled(void)
++{
++   if (radv_vklift_flags() & RADV_VKLIFT_GETENV) {
++      static int cached = -1;
++      int c = __atomic_load_n(&cached, __ATOMIC_RELAXED);
++      if (c < 0) {
++         const char *env = getenv("ORBIS_TRACE_GTA_SET");
++         c = env && env[0] == '1' && env[1] == '\0';
++         __atomic_store_n(&cached, c, __ATOMIC_RELAXED);
++      }
++      return c;
++   }
++   const char *env = getenv("ORBIS_TRACE_GTA_SET");
++   return env && env[0] == '1' && env[1] == '\0';
++}
++/* --------------------------------------------------------------------------------------- end vk-lift */
++
+ static void
+ radv_bind_dynamic_state(struct radv_cmd_buffer *cmd_buffer, const struct radv_dynamic_state *src)
+ {
+@@ -1274,13 +1563,17 @@
+    const struct radv_physical_device *pdev = radv_device_physical(device);
+    struct radv_cmd_buffer *cmd_buffer;
+ 
+-   cmd_buffer = vk_zalloc(&pool->alloc, sizeof(*cmd_buffer), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++   /* vk-lift: the wrapper carries the emitted-shader tracking (layout of radv_cmd_buffer unchanged). */
++   radv_vklift_process_route(); /* vk-lift: other-title-only mask from the file */
++   cmd_buffer = vk_zalloc(&pool->alloc, sizeof(struct radv_vklift_cmd_buffer), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+    if (cmd_buffer == NULL) {
+       mesa_loge("RADV_ALLOC_CMD_BUFFER stage=object result=%d size=%zu", VK_ERROR_OUT_OF_HOST_MEMORY,
+                 sizeof(*cmd_buffer));
+       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+    }
+ 
++   radv_vklift(cmd_buffer)->draw_sink = &orbis_draws; /* vk-lift r2 */
++   radv_vklift(cmd_buffer)->dbind_sink = &orbis_desc_binds;
+    VkResult result = vk_command_buffer_init(pool, &cmd_buffer->vk, &radv_cmd_buffer_ops, level);
+    if (result != VK_SUCCESS) {
+       mesa_loge("RADV_ALLOC_CMD_BUFFER stage=common-init result=%d cmd=%p", result, (void *)cmd_buffer);
+@@ -1400,6 +1693,7 @@
+    cmd_buffer->gang.sem.va = 0;
+    memset(&cmd_buffer->queue_state, 0, sizeof(cmd_buffer->queue_state));
+    memset(&cmd_buffer->state, 0, sizeof(cmd_buffer->state));
++   radv_vklift_invalidate(cmd_buffer);
+ 
+    if (cmd_buffer->upload.upload_bo)
+       radv_cs_add_buffer(device->ws, cs->b, cmd_buffer->upload.upload_bo);
+@@ -1939,7 +2233,7 @@
+    radv_write_data(cmd_buffer, V_371_MICRO_ENGINE, va, MAX_SETS * 2, data, false);
+ }
+ 
+-static void
++ALWAYS_INLINE static void
+ radv_emit_userdata_address(const struct radv_device *device, struct radv_cmd_stream *cs,
+                            const struct radv_shader *shader, int idx, uint64_t va)
+ {
+@@ -1983,8 +2277,7 @@
+ static bool
+ radv_orbis_gta_set_trace_first(uint64_t va)
+ {
+-   const char *env = getenv("ORBIS_TRACE_GTA_SET");
+-   if (!env || env[0] != '1' || env[1] != '\0')
++   if (!radv_vklift_set_trace_enabled()) /* vk-lift 0x1: cached getenv */
+       return false;
+ 
+    simple_mtx_lock(&radv_orbis_gta_set_trace_lock);
+@@ -4089,7 +4382,26 @@
+    struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
+    const struct radv_physical_device *pdev = radv_device_physical(device);
+ 
++   /* vk-lift 0x4: skip the register groups the GPU already holds for these very shaders. Every group
++    * (and the VGT tail below) is a function of the bound shaders alone. */
++   bool vklift_pre_kept, vklift_ps_kept;
++   radv_vklift_kept_emitted(cmd_buffer, &vklift_pre_kept, &vklift_ps_kept);
++   if (radv_vklift_flags() & RADV_VKLIFT_STATS) {
++      if (vklift_pre_kept && vklift_ps_kept)
++         radv_vklift_stats.emit_all_kept++;
++      else if (vklift_pre_kept)
++         radv_vklift_stats.emit_pre_kept++;
++      else if (vklift_ps_kept)
++         radv_vklift_stats.emit_ps_kept++;
++      else
++         radv_vklift_stats.emit_full++;
++   }
++   if (vklift_pre_kept && vklift_ps_kept && pdev->info.gfx_level < GFX12)
++      return;
++
+    radv_foreach_stage (s, cmd_buffer->state.active_stages & RADV_GRAPHICS_STAGE_BITS) {
++      if (vklift_pre_kept && s != MESA_SHADER_FRAGMENT)
++         continue;
+       switch (s) {
+       case MESA_SHADER_VERTEX:
+          radv_emit_vertex_shader(cmd_buffer);
+@@ -4104,8 +4416,11 @@
+          radv_emit_geometry_shader(cmd_buffer);
+          break;
+       case MESA_SHADER_FRAGMENT:
+-         radv_emit_fragment_shader(cmd_buffer);
+-         radv_emit_ps_inputs(cmd_buffer);
++         if (!vklift_ps_kept)
++            radv_emit_fragment_shader(cmd_buffer);
++         /* The PS input mapping depends on the last pre-rasterization stage's outputs too. */
++         if (!vklift_ps_kept || !vklift_pre_kept)
++            radv_emit_ps_inputs(cmd_buffer);
+          break;
+       case MESA_SHADER_MESH:
+          radv_emit_mesh_shader(cmd_buffer);
+@@ -4145,6 +4460,8 @@
+    if (pdev->info.gfx_level >= GFX10_3) {
+       gfx103_emit_vgt_draw_payload_cntl(cmd_buffer);
+    }
++
++   radv_vklift_record_emitted(cmd_buffer);
+ }
+ 
+ static void
+@@ -7103,7 +7420,9 @@
+ 
+    cmd_buffer->state.vb_va = va;
+    cmd_buffer->state.vb_size = vb_desc_alloc_size;
+-   cmd_buffer->state.prefetch_L2_mask |= RADV_PREFETCH_VBO_DESCRIPTORS;
++   /* vk-lift 0x8: no CP-DMA prefetch of the fresh VB descriptors (upstream !43481 removed it). */
++   if (!(radv_vklift_flags() & RADV_VKLIFT_NOVBPF))
++      cmd_buffer->state.prefetch_L2_mask |= RADV_PREFETCH_VBO_DESCRIPTORS;
+ 
+    if (radv_device_fault_detection_enabled(device))
+       radv_save_vertex_descriptors(cmd_buffer, (uintptr_t)vb_ptr);
+@@ -7210,7 +7529,10 @@
+ {
+    struct radv_descriptor_state *descriptors_state =
+       radv_get_descriptors_state(cmd_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS);
+-   const VkShaderStageFlags stages = VK_SHADER_STAGE_ALL_GRAPHICS;
++   /* vk-lift 0x40 (upstream !44898 2c5fcc066): walk only bound stages. */
++   const VkShaderStageFlags stages =
++      VK_SHADER_STAGE_ALL_GRAPHICS &
++      ((radv_vklift_flags() & RADV_VKLIFT_FASTEMIT) ? cmd_buffer->state.active_stages : ~0u);
+ 
+    if (cmd_buffer->state.dirty & RADV_CMD_DIRTY_VERTEX_BUFFER) {
+       radv_flush_vertex_descriptors(cmd_buffer);
+@@ -7237,7 +7559,8 @@
+       descriptors_state->dirty_dynamic = false;
+    }
+ 
+-   const VkShaderStageFlags pc_stages = radv_must_flush_constants(cmd_buffer, stages, VK_PIPELINE_BIND_POINT_GRAPHICS);
++   const VkShaderStageFlags pc_stages =
++      radv_must_flush_constants(cmd_buffer, VK_SHADER_STAGE_ALL_GRAPHICS, VK_PIPELINE_BIND_POINT_GRAPHICS);
+    if (pc_stages)
+       radv_flush_constants(cmd_buffer, pc_stages, VK_PIPELINE_BIND_POINT_GRAPHICS);
+ }
+@@ -7500,7 +7823,7 @@
+    }
+ }
+ 
+-static void
++ALWAYS_INLINE static void
+ gfx10_emit_ge_cntl(struct radv_cmd_buffer *cmd_buffer)
+ {
+    const struct radv_shader *last_vgt_shader = cmd_buffer->state.last_vgt_shader;
+@@ -7592,7 +7915,7 @@
+    return (draw_info->indexed || pdev->info.gfx_level >= GFX11) && d->vk.ia.primitive_restart_enable;
+ }
+ 
+-static void
++ALWAYS_INLINE static void
+ radv_emit_draw_registers(struct radv_cmd_buffer *cmd_buffer, const struct radv_draw_info *draw_info)
+ {
+    struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
+@@ -8060,6 +8383,21 @@
+ radv_BeginCommandBuffer(VkCommandBuffer commandBuffer, const VkCommandBufferBeginInfo *pBeginInfo)
+ {
+    VK_FROM_HANDLE(radv_cmd_buffer, cmd_buffer, commandBuffer);
++   radv_vklift_invalidate(cmd_buffer);
++   if (RADV_VKLIFT_PGO_ALWAYS || (radv_vklift_flags() & RADV_VKLIFT_PGODUMP))
++      radv_vklift_pgo_tick();
++   {
++      /* vk-lift r2 0x400: last recording's counts reach the globals once per command buffer */
++      struct radv_vklift_cmd_buffer *l = radv_vklift(cmd_buffer);
++      if (l->local_draws | l->local_dbinds) {
++         orbis_draws += l->local_draws;
++         orbis_desc_binds += l->local_dbinds;
++         l->local_draws = l->local_dbinds = 0;
++      }
++      const bool nc = (radv_vklift_flags() & RADV_VKLIFT_NOCOUNT) != 0;
++      l->draw_sink = nc ? &l->local_draws : &orbis_draws;
++      l->dbind_sink = nc ? &l->local_dbinds : &orbis_desc_binds;
++   }
+    struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
+    const struct radv_physical_device *pdev = radv_device_physical(device);
+    VkResult result = VK_SUCCESS;
+@@ -8341,6 +8679,7 @@
+    assert(firstBinding + bindingCount <= MAX_VBS);
+ 
+    uint32_t misaligned_mask_invalid = 0;
++   bool vklift_same = true; /* vk-lift 0x20 SAMEBIND */
+ 
+    for (uint32_t i = 0; i < bindingCount; i++) {
+       const VkBindVertexBuffer3InfoKHR *binding_info = &pBindingInfos[i];
+@@ -8362,6 +8701,12 @@
+          misaligned_mask_invalid |= d->vertex_input.bindings_match_attrib ? BITFIELD_BIT(idx) : 0xffffffff;
+       }
+ 
++      /* vk-lift 0x20 SAMEBIND: would this binding change anything the VB descriptors are built from? */
++      if (vertex_buffer->bindings[idx].addr != addr || vertex_buffer->bindings[idx].size != size ||
++          !!(vertex_buffer->bound_mask & BITFIELD_BIT(idx)) != !!size ||
++          (binding_info->setStride && d->vk.vi_binding_strides[idx] != stride))
++         vklift_same = false;
++
+       vertex_buffer->bindings[idx].addr = addr;
+       vertex_buffer->bindings[idx].size = size;
+ 
+@@ -8382,9 +8727,18 @@
+       d->vertex_input.vbo_misaligned_mask &= ~misaligned_mask_invalid;
+       d->vertex_input.vbo_unaligned_mask &= ~misaligned_mask_invalid;
+       cmd_buffer->state.dirty |= RADV_CMD_DIRTY_VS_PROLOG_STATE;
++      vklift_same = false;
+    }
+ 
+-   cmd_buffer->state.dirty |= RADV_CMD_DIRTY_VERTEX_BUFFER;
++   /* vk-lift 0x20 SAMEBIND: the same addresses, sizes and strides again leave the uploaded descriptors right. */
++   const uint32_t vklift = radv_vklift_flags();
++   if (vklift & RADV_VKLIFT_STATS) {
++      radv_vklift_sb_stats.vb_binds++;
++      radv_vklift_sb_stats.vb_same += vklift_same;
++      radv_vklift_sb_tick();
++   }
++   if (!vklift_same || !(vklift & RADV_VKLIFT_SAMEBIND))
++      cmd_buffer->state.dirty |= RADV_CMD_DIRTY_VERTEX_BUFFER;
+ }
+ 
+ static uint32_t
+@@ -8508,6 +8862,7 @@
+    const bool no_dynamic_bounds = pdev->drirc.debug.no_dynamic_bounds;
+    struct radv_descriptor_state *descriptors_state = radv_get_descriptors_state(cmd_buffer, bind_point);
+    unsigned dyn_idx = 0;
++   bool vklift_dyn_changed = false, vklift_dyn_any = false; /* vk-lift 0x20 SAMEBIND */
+ 
+    for (unsigned i = 0; i < pBindDescriptorSetsInfo->descriptorSetCount; ++i) {
+       unsigned set_idx = i + pBindDescriptorSetsInfo->firstSet;
+@@ -8529,21 +8884,41 @@
+          assert(dyn_idx < pBindDescriptorSetsInfo->dynamicOffsetCount);
+ 
+          struct radv_descriptor_range *range = set->header.dynamic_descriptors + j;
++         uint32_t desc[4]; /* vk-lift 0x20 SAMEBIND: built aside, compared with what dst holds */
+ 
+          if (!range->va) {
+-            memset(dst, 0, 4 * 4);
++            memset(desc, 0, 4 * 4);
+          } else {
+             uint64_t va = range->va + pBindDescriptorSetsInfo->pDynamicOffsets[dyn_idx];
+             const uint32_t size = no_dynamic_bounds ? 0xffffffffu : range->size;
+ 
+             ac_build_raw_buffer_descriptor(pdev->info.gfx_level, pdev->info.compiler_info.has_desc_resource_level, va,
+-                                           size, dst);
++                                           size, desc);
++         }
++
++         if (memcmp(dst, desc, sizeof(desc)) != 0 ||
++             descriptors_state->dynamic_descriptors_offsets[set_idx] != dynamic_offset_start) {
++            memcpy(dst, desc, sizeof(desc));
++            vklift_dyn_changed = true;
+          }
++         vklift_dyn_any = true;
+ 
+          descriptors_state->dynamic_descriptors_offsets[set_idx] = dynamic_offset_start;
+-         descriptors_state->dirty_dynamic = true;
+       }
+    }
++
++   /* vk-lift 0x20 SAMEBIND: stock sets dirty_dynamic for every dynamic offset bound; unchanged descriptors (and offset
++    * starts) leave what the last flush uploaded and pointed at right. A pending dirty_dynamic is kept. */
++   if (vklift_dyn_any) {
++      const uint32_t vklift = radv_vklift_flags();
++      if (vklift & RADV_VKLIFT_STATS) {
++         radv_vklift_sb_stats.dyn_binds++;
++         radv_vklift_sb_stats.dyn_same += !vklift_dyn_changed;
++         radv_vklift_sb_tick();
++      }
++      if (vklift_dyn_changed || !(vklift & RADV_VKLIFT_SAMEBIND))
++         descriptors_state->dirty_dynamic = true;
++   }
+ }
+ 
+ VKAPI_ATTR void VKAPI_CALL
+@@ -8555,8 +8930,7 @@
+    /* The old GNM backend reached 30 fps by writing descriptors straight into PM4 with none of this
+     * machinery, so how often the title rebinds is the first thing to know before blaming it. */
+    {
+-      extern uint64_t orbis_desc_binds;
+-      orbis_desc_binds += pBindDescriptorSetsInfo->descriptorSetCount;
++      *radv_vklift(cmd_buffer)->dbind_sink += pBindDescriptorSetsInfo->descriptorSetCount; /* vk-lift r2 */
+    }
+ #endif
+ 
+@@ -9435,7 +9809,8 @@
+       cmd_buffer->state.rt_stack_size = rt_pipeline->stack_size;
+ }
+ 
+-static ALWAYS_INLINE void
++/* Returns the graphics stages whose shaders stayed bound (vk-lift 0x4; 0 otherwise). */
++static ALWAYS_INLINE VkShaderStageFlags
+ radv_bind_graphics_pipeline(struct radv_cmd_buffer *cmd_buffer, struct radv_graphics_pipeline *graphics_pipeline)
+ {
+    /* Bind the non-dynamic graphics state from the pipeline unconditionally because some PSO might
+@@ -9444,22 +9819,75 @@
+    radv_bind_dynamic_state(cmd_buffer, &graphics_pipeline->dynamic_state);
+ 
+    if (cmd_buffer->state.graphics_pipeline == graphics_pipeline)
+-      return;
++      return 0;
++
++   const uint32_t vklift = radv_vklift_flags();
++   const struct radv_graphics_pipeline *previous = cmd_buffer->state.graphics_pipeline;
++   VkShaderStageFlags kept = 0, would_keep = 0;
++   uint32_t prefetch = RADV_PREFETCH_GFX_SHADERS;
++   /* Keep stages only between pipelines with the same stage set and GS copy shader, so the per-pipeline
++    * derived state (last_vgt_shader, gs_copy, stage-set transitions) cannot go stale. */
++   const bool vklift_same_set =
++      previous && ((previous->active_stages ^ graphics_pipeline->active_stages) & RADV_GRAPHICS_STAGE_BITS) == 0 &&
++      previous->base.gs_copy_shader == graphics_pipeline->base.gs_copy_shader;
+ 
+    radv_foreach_stage (
+       stage, (cmd_buffer->state.active_stages | graphics_pipeline->active_stages) & RADV_GRAPHICS_STAGE_BITS) {
+-      radv_bind_shader(cmd_buffer, graphics_pipeline->base.shaders[stage], stage);
++      struct radv_shader *shader = graphics_pipeline->base.shaders[stage];
++
++      /* vk-lift 0x4: the previous pipeline bound this very shader; binding it again would only re-dirty the
++       * vertex buffer descriptors / vertex SGPR caches and re-add the BO already in this CS. (previous is NULL
++       * wherever the bound shaders may not be ours: new command buffer, shader objects, after secondaries.) */
++      if ((vklift & (RADV_VKLIFT_SHADERS | RADV_VKLIFT_STATS)) && vklift_same_set && shader &&
++          previous->base.shaders[stage] == shader && cmd_buffer->state.shaders[stage] == shader &&
++          radv_vklift_skippable(shader, stage)) {
++         would_keep |= mesa_to_vk_shader_stage(stage);
++         if (vklift & RADV_VKLIFT_SHADERS) {
++            kept |= mesa_to_vk_shader_stage(stage);
++            prefetch &= ~radv_vklift_prefetch_bit(stage);
++            continue;
++         }
++      }
++      radv_bind_shader(cmd_buffer, shader, stage);
++   }
++
++   if (vklift & RADV_VKLIFT_STATS) {
++      const VkShaderStageFlags st = graphics_pipeline->active_stages & RADV_GRAPHICS_STAGE_BITS;
++      if (st && (would_keep & st) == st)
++         radv_vklift_stats.sh_all++;
++      else if (would_keep & VK_SHADER_STAGE_VERTEX_BIT)
++         radv_vklift_stats.sh_vs++;
++      else if (would_keep & VK_SHADER_STAGE_FRAGMENT_BIT)
++         radv_vklift_stats.sh_ps++;
++      else
++         radv_vklift_stats.sh_none++;
+    }
+ 
++   /* The vertex buffer descriptors hold the strides, which a pipeline with static strides changes without
++    * dirtying them (radv_cmd_set_vertex_binding_strides): binding the vertex shader used to. */
++   if ((kept & VK_SHADER_STAGE_VERTEX_BIT) &&
++       (!(vklift & RADV_VKLIFT_KEEPDESC) ||
++        (cmd_buffer->state.dirty_dynamic & (RADV_DYNAMIC_VERTEX_INPUT_BINDING_STRIDE | RADV_DYNAMIC_VERTEX_INPUT))))
++      cmd_buffer->state.dirty |= RADV_CMD_DIRTY_VERTEX_BUFFER;
++   /* Without 0x10 the kept PS still gets the PS_STATE re-emit radv_bind_fragment_shader always asks for. */
++   if ((kept & VK_SHADER_STAGE_FRAGMENT_BIT) && !(vklift & RADV_VKLIFT_KEEPDESC))
++      cmd_buffer->state.dirty |= RADV_CMD_DIRTY_PS_STATE;
++
+    radv_bind_gs_copy_shader(cmd_buffer, graphics_pipeline->base.gs_copy_shader);
+ 
+    cmd_buffer->state.graphics_pipeline = graphics_pipeline;
+ 
+    cmd_buffer->state.dirty |= RADV_CMD_DIRTY_GRAPHICS_PIPELINE;
+-   cmd_buffer->push_constant_stages |= graphics_pipeline->active_stages;
++   /* A kept stage's push-constant SGPRs still hold what was last emitted for its shader; pending changes
++    * stay in push_constant_stages. Only when the pipeline's push-constant layout values match. */
++   const VkShaderStageFlags kept_pc =
++      (kept && (vklift & RADV_VKLIFT_KEEPDESC) && radv_vklift_same_layout(&previous->base, &graphics_pipeline->base))
++         ? kept
++         : 0;
++   cmd_buffer->push_constant_stages |= graphics_pipeline->active_stages & ~kept_pc;
+ 
+-   /* Prefetch all pipeline shaders at first draw time. */
+-   cmd_buffer->state.prefetch_L2_mask |= RADV_PREFETCH_GFX_SHADERS;
++   /* Prefetch the pipeline's shaders at first draw time (vk-lift 0x4: not the ones it keeps). */
++   cmd_buffer->state.prefetch_L2_mask |= prefetch & radv_vklift_pf_keep; /* vk-lift r2 0x80 */
+ 
+    const struct radv_physical_device *pdev = radv_device_physical(radv_cmd_buffer_device(cmd_buffer));
+    const struct radv_shader *ps = radv_get_shader(graphics_pipeline->base.shaders, MESA_SHADER_FRAGMENT);
+@@ -9479,6 +9907,8 @@
+    }
+ 
+    cmd_buffer->state.ia_multi_vgt_param = graphics_pipeline->ia_multi_vgt_param;
++
++   return kept;
+ }
+ 
+ VKAPI_ATTR void VKAPI_CALL
+@@ -9487,6 +9917,26 @@
+    VK_FROM_HANDLE(radv_cmd_buffer, cmd_buffer, commandBuffer);
+    VK_FROM_HANDLE(radv_pipeline, pipeline, _pipeline);
+ 
++   const uint32_t vklift = radv_vklift_flags();
++   if (pipelineBindPoint == VK_PIPELINE_BIND_POINT_GRAPHICS) {
++      if (vklift & RADV_VKLIFT_STATS)
++         radv_vklift_stats_tick();
++      /* vk-lift 0x2: the same graphics pipeline again. Everything below would copy the same values; what it
++       * would really do is re-apply the pipeline's static state (only differs if the app set a dynamic state
++       * the pipeline declares static - DXVK only sets the states its pipelines declare dynamic) and re-dirty
++       * every descriptor set (their pointers in the shaders' SGPRs are still right). Equal handles imply no
++       * shader objects are bound (binding one clears graphics_pipeline). */
++      if (cmd_buffer->state.graphics_pipeline && &cmd_buffer->state.graphics_pipeline->base == pipeline) {
++         if (vklift & RADV_VKLIFT_STATS)
++            radv_vklift_stats.same_handle++;
++         if (vklift & RADV_VKLIFT_SAMEPIPE)
++            return;
++      }
++   }
++
++   const struct radv_graphics_pipeline *vklift_previous = cmd_buffer->state.graphics_pipeline;
++   bool descriptors_kept = false;
++
+    radv_reset_shader_object_state(cmd_buffer, pipelineBindPoint);
+ 
+    switch (pipelineBindPoint) {
+@@ -9502,7 +9952,14 @@
+    }
+    case VK_PIPELINE_BIND_POINT_GRAPHICS: {
+       struct radv_graphics_pipeline *graphics_pipeline = radv_pipeline_to_graphics(pipeline);
+-      radv_bind_graphics_pipeline(cmd_buffer, graphics_pipeline);
++      const VkShaderStageFlags kept = radv_bind_graphics_pipeline(cmd_buffer, graphics_pipeline);
++      /* vk-lift 0x4: the set pointers are user SGPRs of each stage's shader; when every shader stays and the
++       * layout values match, what the GPU holds is still right (sets bound since are dirty already). */
++      const VkShaderStageFlags stages = graphics_pipeline->active_stages & RADV_GRAPHICS_STAGE_BITS;
++      descriptors_kept = (vklift & RADV_VKLIFT_KEEPDESC) && kept && stages && (kept & stages) == stages && vklift_previous &&
++                         radv_vklift_same_layout(&vklift_previous->base, &graphics_pipeline->base);
++      if (descriptors_kept && (vklift & RADV_VKLIFT_STATS))
++         radv_vklift_stats.desc_kept++;
+       break;
+    }
+    default:
+@@ -9519,7 +9976,8 @@
+    cmd_buffer->descriptors[vk_to_bind_point(pipelineBindPoint)].need_indirect_descriptors =
+       pipeline->need_indirect_descriptors;
+ 
+-   radv_mark_descriptors_dirty(cmd_buffer, pipelineBindPoint);
++   if (!descriptors_kept)
++      radv_mark_descriptors_dirty(cmd_buffer, pipelineBindPoint);
+ }
+ 
+ VKAPI_ATTR void VKAPI_CALL
+@@ -10285,6 +10743,7 @@
+     * in the secondary command buffer.
+     */
+    memset(&cmd_buffer->state, 0, sizeof(cmd_buffer->state));
++   radv_vklift_invalidate(cmd_buffer);
+ 
+    cmd_buffer->state.render = render_save;
+    cmd_buffer->state.active_pipeline_queries = active_pipeline_queries_save;
+@@ -11807,7 +12266,7 @@
+    cmd_buffer->state.last_vertex_offset_valid = false;
+ }
+ 
+-static void
++ALWAYS_INLINE static void
+ radv_cs_emit_draw_packet(struct radv_cmd_buffer *cmd_buffer, uint32_t vertex_count, uint32_t use_opaque)
+ {
+    const struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
+@@ -11833,7 +12292,7 @@
+  * indexes allocated in the index buffer *past that point* is specified by "max_index_count".
+  * Hardware uses this information to return 0 for out-of-bounds reads.
+  */
+-static void
++ALWAYS_INLINE static void
+ radv_cs_emit_draw_indexed_packet(struct radv_cmd_buffer *cmd_buffer, uint64_t index_va, uint32_t max_index_count,
+                                  uint32_t index_count, bool not_eop)
+ {
+@@ -14260,6 +14719,38 @@
+    }
+ }
+ 
++/* vk-lift 0x40 FASTEMIT (upstream !44898 be0144e69): nothing but VB / IB / streamout buffer dirty and no
++ * needed dynamic state dirty -> radv_emit_all_graphics_states() would emit only the draw registers. */
++ALWAYS_INLINE static void
++radv_vklift_emit_graphics_states(struct radv_cmd_buffer *cmd_buffer, const struct radv_draw_info *info)
++{
++   const uint32_t vklift = radv_vklift_flags();
++
++   if (vklift & RADV_VKLIFT_FASTEMIT) {
++      const struct radv_physical_device *pdev = radv_device_physical(radv_cmd_buffer_device(cmd_buffer));
++      uint64_t dirty_mask = RADV_CMD_DIRTY_ALL & ~(RADV_CMD_DIRTY_COMPUTE_PIPELINE |
++                                                   RADV_CMD_DIRTY_RAY_TRACING_PIPELINE |
++                                                   RADV_CMD_DIRTY_INDEX_BUFFER | RADV_CMD_DIRTY_VERTEX_BUFFER |
++                                                   RADV_CMD_DIRTY_STREAMOUT_BUFFER);
++      if (info->indexed && info->indirect_va)
++         dirty_mask |= RADV_CMD_DIRTY_INDEX_BUFFER;
++      const bool fast = !(cmd_buffer->state.dirty & dirty_mask) && !pdev->info.has_gfx9_scissor_bug &&
++                        !(cmd_buffer->state.dirty_dynamic & radv_get_needed_dynamic_states(cmd_buffer));
++      if (vklift & RADV_VKLIFT_STATS) {
++         radv_vklift_fe_stats.draws++;
++         radv_vklift_fe_stats.fast += fast;
++         if ((radv_vklift_fe_stats.draws & 0x3ffff) == 0)
++            mesa_loge("radv/vklift: fastemit draws=%u fast=%u", radv_vklift_fe_stats.draws,
++                      radv_vklift_fe_stats.fast);
++      }
++      if (fast) {
++         radv_emit_draw_registers(cmd_buffer, info);
++         return;
++      }
++   }
++   radv_emit_all_graphics_states(cmd_buffer, info);
++}
++
+ static void
+ radv_bind_graphics_shaders(struct radv_cmd_buffer *cmd_buffer)
+ {
+@@ -14365,8 +14856,7 @@
+     * points. What it is for: the frame is CPU-bound now, and cost per draw is the number that says
+     * whether the CPU is going into RADV's per-draw work or into the title above it. */
+    {
+-      extern uint64_t orbis_draws;
+-      orbis_draws += drawCount;
++      *radv_vklift(cmd_buffer)->draw_sink += drawCount; /* vk-lift r2: orbis_draws unless 0x400 */
+    }
+ #endif
+    const struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
+@@ -14407,7 +14897,7 @@
+     * to draw before prefetches because we want to start fetching indices before shaders. The idea
+     * is to minimize the time when the CUs are idle.
+     */
+-   radv_emit_all_graphics_states(cmd_buffer, info);
++   radv_vklift_emit_graphics_states(cmd_buffer, info);
+    radv_upload_graphics_shader_descriptors(cmd_buffer);
+ 
+    if (pdev->info.gfx_level >= GFX12) {
+--- a/src/amd/common/ac_orbis_drm.c
++++ b/src/amd/common/ac_orbis_drm.c
+@@ -1332,6 +1332,34 @@
+ }
+ 
+ 
++
++/* vk-lift (2026-12-09) 0x1: ORBIS_SHRINK_DRAW read once (presence alone enables it). Off = getenv per
++ * PM4 packet as before. ORBIS_VKLIFT is read once too. */
++/* vk-lift aclatch: not static - radv's per-game route resets it after its setenv (the init self-test
++ * latches it before the route runs). Hidden visibility (build default): no new dynsym. */
++extern int orbis_vklift_flags_cached;
++int orbis_vklift_flags_cached = -1;
++static int orbis_vklift_shrink_cached = -1;
++
++static bool
++orbis_vklift_shrink_draw(void)
++{
++   int f = __atomic_load_n(&orbis_vklift_flags_cached, __ATOMIC_RELAXED);
++   if (f < 0) {
++      const char *e = getenv("ORBIS_VKLIFT");
++      f = e ? (int)(strtoul(e, NULL, 0) & 0x7fffffffu) : 0;
++      __atomic_store_n(&orbis_vklift_flags_cached, f, __ATOMIC_RELAXED);
++   }
++   if (!(f & 0x1))
++      return getenv("ORBIS_SHRINK_DRAW") != NULL;
++   int s = __atomic_load_n(&orbis_vklift_shrink_cached, __ATOMIC_RELAXED);
++   if (s < 0) {
++      s = getenv("ORBIS_SHRINK_DRAW") != NULL;
++      __atomic_store_n(&orbis_vklift_shrink_cached, s, __ATOMIC_RELAXED);
++   }
++   return s;
++}
++
+ static uint32_t *
+ orbis_copy_ib(uint32_t *dst, const uint32_t *dst_end, const uint32_t *src, uint32_t n, unsigned depth,
+               unsigned *chains, const uint32_t *out_base, uint32_t marks, uint32_t *next_mark,
+@@ -1522,7 +1550,7 @@
+        * with counts 4770 and 5961 (6144-index bound), then 2760 (4096-index
+        * bound). Keep the packet shape and state intact, but reduce only these
+        * exact draws to one triangle. This is opt-in and tightly constrained. */
+-      if (getenv("ORBIS_SHRINK_DRAW") != NULL && op == 0x27 /* DRAW_INDEX_2 */ &&
++      if (orbis_vklift_shrink_draw() && op == 0x27 /* DRAW_INDEX_2 */ &&
+           words >= 6 && ((src[i + 1] == 6144 && (src[i + 4] == 4770 || src[i + 4] == 5961)) ||
+                          (src[i + 1] == 4096 && src[i + 4] == 2760))) {
+          const uint64_t index_va = (uint64_t)src[i + 2] | ((uint64_t)src[i + 3] << 32);

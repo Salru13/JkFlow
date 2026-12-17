@@ -233,6 +233,22 @@ static const char *const STRINGS[BL_S_COUNT] = {
     [BL_S_NOTE_FPS30] = "Races run at a steady 30 FPS, menus at 60. Recommended for PS4 and PS4 Slim, and for a Blur.exe that is not verified.",
     [BL_S_NOTE_FPS60] = "Races run at up to 60 FPS; split screen stays at 30. For PS4 Pro with Boost Mode on (PS4 Settings > System > Boost Mode). It may also work on other models, but races can be less stable.",
     [BL_S_FRAMERATE_UNTESTED] = "This Blur.exe is not a verified Blur, so JkFlow runs it at 30 FPS. Run Patch for online play and follow the steps; after that you can turn on 60 FPS on a PS4 Pro.",
+    [BL_S_SET_BUTTONS] = "Button icons",
+    [BL_S_PANEL_BUTTONS] = "button icons",
+    [BL_S_BAND_BUTTONS] = "The controller buttons Blur shows",
+    [BL_S_ROW_BUTTONS] = "Button icons",
+    [BL_S_OPT_PC] = "PC",
+    [BL_S_OPT_PLAYSTATION] = "PlayStation",
+    [BL_S_NOTE_BUTTONS_PC] = "Blur shows its own controller button icons.",
+    [BL_S_SET_STICK] = "Stick dead zone",
+    [BL_S_PANEL_STICK] = "stick dead zone",
+    [BL_S_BAND_STICK] = "How far the stick moves before Blur reacts",
+    [BL_S_ROW_STICK] = "Stick dead zone",
+    [BL_S_OPT_STICK_ORIGINAL] = "Original (25%)",
+    [BL_S_OPT_STICK_LOW] = "Low (10%)",
+    [BL_S_NOTE_STICK_ORIGINAL] = "Blur ignores the first 25% of stick travel, as the PC game does.",
+    [BL_S_NOTE_STICK_LOW] = "Blur ignores only the first 10% of stick travel, so small steering corrections reach the car. If a car pulls to one side with the stick at rest, choose Original.",
+    [BL_S_NOTE_BUTTONS_PS] = "Blur shows PlayStation button icons (Cross, Circle, Square, Triangle, L1, L2, R1, R2) in menus and races, also in split screen.",
     [BL_S_GAME_NOT_FOUND] = "Blur not found. Press {square} Help to see where it goes.",
     [BL_S_HINT_HELP_FOLDER] = "Help: Blur folder",
     [BL_S_DL_NO_CONNECTION] = "No connection. Nothing was changed. Check the PS4 network, or place the two zip files by hand: press {square} Help.",
@@ -255,6 +271,10 @@ static const char *const STRINGS[BL_S_COUNT] = {
     [BL_S_PATCH_DONE_ASK_ONLINE] = "Patch is done! Blur is ready for online and offline play. Press Cross to go back to Start, then press Play.",
     [BL_S_DIALOG_BACK_TO_START] = "Back to Start",
     [BL_S_LOG_SUMMARY_KB_ONE] = "%d log file \xC2\xB7 %lld KB",
+    /* The launcher font has no en dash (U+2013): a plain hyphen. */
+    [BL_S_RELEASE_OFFICIAL] = "Official Build - made by " BL_AUTHOR_ALIAS,
+    [BL_S_RELEASE_CHANGED] = "Unofficial build - changed files",
+    [BL_S_RELEASE_UNOFFICIAL] = "Unofficial build",
 };
 
 const char *bl_str(BlStringId id)

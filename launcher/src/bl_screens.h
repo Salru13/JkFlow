@@ -112,7 +112,14 @@ typedef struct BlStatus {
     int pads_known;     /* the title reports controllers (else nothing is shown) */
     int pads;           /* controllers connected */
     int online;         /* BL_ONLINE_NONE / READY / PARTIAL (bl_patch_online_state) */
+    int release;        /* BlReleaseState (bl_release.h): the badge bottom right; information only */
 } BlStatus;
+
+/* The release badge (owner decision 2026-12-17): "Official Build - made by
+ * XxXJoker13XxX" only for BL_REL_OFFICIAL, else "Unofficial build" (with
+ * "- changed files" for BL_REL_CHANGED). Bottom right of Start. */
+BlStringId bl_release_badge(int release);
+void bl_release_badge_draw(BlFrame *f, int release);
 
 typedef enum BlStartEvent { BL_START_NONE = 0, BL_START_PLAY, BL_START_OPEN } BlStartEvent;
 
@@ -207,7 +214,7 @@ extern BlDialog bl_dialog_last_drawn;
 
 /* BLUR 1.00: Frame rate, Show FPS / ms, Enable logs, Online account, Save
  * support bundle. The old private-server item stays hidden while BL_ONLINE_UI is 0. */
-typedef enum BlSetItem { BL_SET_ONLINE = 0, BL_SET_FRAMERATE, BL_SET_STATS, BL_SET_LOGGING, BL_SET_ACCOUNT, BL_SET_SUPPORT, BL_SET_COUNT } BlSetItem;
+typedef enum BlSetItem { BL_SET_ONLINE = 0, BL_SET_FRAMERATE, BL_SET_BUTTONS, BL_SET_STICK, BL_SET_STATS, BL_SET_LOGGING, BL_SET_ACCOUNT, BL_SET_SUPPORT, BL_SET_COUNT } BlSetItem;
 #define BL_SET_FIRST (BL_ONLINE_UI ? BL_SET_ONLINE : BL_SET_STATS)
 typedef enum BlField { BL_FIELD_NONE = 0, BL_FIELD_SERVER, BL_FIELD_PORT, BL_FIELD_USERNAME, BL_FIELD_PASSWORD } BlField;
 typedef enum BlSetEvent { BL_SET_EV_NONE = 0, BL_SET_EV_BACK, BL_SET_EV_EDIT, BL_SET_EV_TEST, BL_SET_EV_CLEAR_LOGS,

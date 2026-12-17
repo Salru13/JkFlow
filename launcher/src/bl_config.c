@@ -13,13 +13,14 @@
 
 /* ---- known keys ---- */
 
-typedef enum Key { K_SCHEMA, K_MODEL, K_MODE, K_HOST, K_AUTH, K_LOBBY, K_PORT, K_LOGIN, K_USER, K_LOGGING, K_STATS, K_RENDERER, K_FRAMERATE, K_COUNT } Key;
+typedef enum Key { K_SCHEMA, K_MODEL, K_MODE, K_HOST, K_AUTH, K_LOBBY, K_PORT, K_LOGIN, K_USER, K_LOGGING, K_STATS, K_RENDERER, K_FRAMERATE, K_BUTTONS, K_STICK, K_COUNT } Key;
 static const struct { const char *section, *key; } KEYS[K_COUNT] = {
     [K_SCHEMA] = { "launcher", "schema" }, [K_MODEL] = { "console", "model" },
     [K_MODE] = { "online", "mode" }, [K_HOST] = { "online", "host" }, [K_AUTH] = { "online", "auth_host" },
     [K_LOBBY] = { "online", "lobby_host" }, [K_PORT] = { "online", "port" }, [K_LOGIN] = { "online", "login" },
     [K_USER] = { "online", "username" }, [K_LOGGING] = { "logging", "enabled" }, [K_STATS] = { "overlay", "stats" },
     [K_RENDERER] = { "renderer", "mode" }, [K_FRAMERATE] = { "game", "frame_rate" },
+    [K_BUTTONS] = { "game", "buttons" }, [K_STICK] = { "game", "stick_deadzone" },
 };
 static const char *const SECTIONS[] = { "launcher", "console", "renderer", "online", "logging", "overlay", "game" };
 #define N_SECTIONS (int)(sizeof SECTIONS / sizeof SECTIONS[0])
@@ -27,6 +28,8 @@ static const char *const MODEL_NAMES[] = { "auto", "base", "pro" };
 static const char *const MODE_NAMES[] = { "official", "private", "off" };
 static const char *const STATS_NAMES[] = { "off", "fps", "full" };
 static const char *const RENDERER_NAMES[] = { "native", "compatible" };
+static const char *const BUTTONS_NAMES[] = { "pc", "ps3" };
+static const char *const STICK_NAMES[] = { "original", "low" };
 
 void bl_config_defaults(BlConfig *c)
 {
@@ -130,6 +133,14 @@ static void apply(BlConfig *c, Key k, char *v, char *w, size_t cap)
         else if (strcmp(v, "60") == 0) c->frame_rate = BL_FPS_60;
         else warn(w, cap, "game frame rate is not 30/60, using 30");
         break;
+    case K_BUTTONS:
+        if ((i = pick(v, BUTTONS_NAMES, 2)) >= 0) c->buttons = (BlButtons)i;
+        else warn(w, cap, "game button icons is not pc/ps3, using pc");
+        break;
+    case K_STICK:
+        if ((i = pick(v, STICK_NAMES, 2)) >= 0) c->stick = (BlStick)i;
+        else warn(w, cap, "game stick dead zone is not original/low, using original");
+        break;
     case K_COUNT: break;
     }
 }
@@ -200,6 +211,8 @@ static void value_text(const BlConfig *c, Key k, char *out, size_t cap)
     case K_STATS: snprintf(out, cap, "%s", STATS_NAMES[(unsigned)c->stats % 3]); break;
     case K_RENDERER: snprintf(out, cap, "%s", RENDERER_NAMES[(unsigned)c->renderer % 2]); break;
     case K_FRAMERATE: snprintf(out, cap, "%s", c->frame_rate == BL_FPS_60 ? "60" : "30"); break;
+    case K_BUTTONS: snprintf(out, cap, "%s", BUTTONS_NAMES[c->buttons == BL_BUTTONS_PS3 ? 1 : 0]); break;
+    case K_STICK: snprintf(out, cap, "%s", STICK_NAMES[c->stick == BL_STICK_LOW ? 1 : 0]); break;
     case K_COUNT: out[0] = 0; break;
     }
 }

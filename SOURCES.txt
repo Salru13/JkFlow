@@ -10,7 +10,7 @@ app with the launcher linked in) and of the launcher, for the versions in
 this package, is published at the project's release repository, at the tag
 of this release:
 
-Source: https://github.com/Salru13/JkFlow (tag v1.00)
+Source: https://github.com/Salru13/JkFlow (tag v1.01)
 
 There: launcher/ (the launcher), title/ (the title changes and build
 scripts), wine/ (the Wine runtime and the title base as patches against the
@@ -54,8 +54,16 @@ Mesa / RADV (MIT, LICENSES/Mesa-MIT.txt)
   Upstream:  https://gitlab.freedesktop.org/mesa/mesa
   Base:      26.3.0-devel (commit 1a59cc14), with the Mesa changes of the
              upstream PS4 port (SDK bundle orbis-sdk-v1)
-  Changes:   our window-system and flip-rate patch in libvulkan.prx
-             (mesa/ of the source repository).
+  Changes:   in libvulkan.prx (mesa/ of the source repository):
+             our window-system and flip-rate patch, and since JkFlow 1.01
+             our per-draw changes ("vk-lift") in the driver's command
+             buffer code and in the PS4 backend: ports of the upstream
+             Mesa merge requests 43481, 44898 and 45376 to this base, and
+             a pipeline switch that keeps shaders it does not change,
+             after the idea of ps4-kit patches 0028 and 0032
+             (https://github.com/iHaiDeeZ/ps4-kit, MIT, Copyright 2026
+             ShiroKlein). These two files are compiled with a profile of
+             the game (profile-guided optimisation).
 
 FreeType (FTL, LICENSES/FreeType-FTL.txt) and the LLVM runtime
 (Apache-2.0 with the LLVM exception,

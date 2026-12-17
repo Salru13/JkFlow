@@ -1,0 +1,12 @@
+TweetNaCl (version 20140427, https://tweetnacl.cr.yp.to/)
+
+Authors: Daniel J. Bernstein, Wesley Janssen, Tanja Lange, Peter Schwabe,
+Matthew Dempsky and Sjaak Smetsers.
+
+TweetNaCl is public domain, as its authors state on https://tweetnacl.cr.yp.to/:
+"TweetNaCl is a self-contained public-domain crypto library."
+
+The JkFlow launcher (in sce_module/relocated_wine_app.prx) contains its
+Ed25519 signature check (crypto_sign_open), used only to show whether this
+package is an official build. Local change: two left shifts of possibly
+negative signed values are written as multiplications with the same result.

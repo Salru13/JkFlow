@@ -280,10 +280,81 @@ static void test_frame_rate(void)
     unlink(ini);
 }
 
+/* JkFlow 1.01: Button icons PC (default) or PlayStation, [game] buttons = pc|ps3.
+ * A launcher.ini from before has no such key and loads as PC. */
+static void test_buttons(void)
+{
+    BlConfig c;
+    bl_config_defaults(&c);
+    CHECK_EQ(c.buttons, BL_BUTTONS_PC);
+    const char *old = "[launcher]\nschema = 1\n[game]\nframe_rate = 60\n";
+    put(ini, old, strlen(old));
+    char w[256] = "";
+    CHECK_EQ(bl_config_load(ini, &c, w, sizeof w), 0);
+    CHECK_EQ(c.buttons, BL_BUTTONS_PC);
+    CHECK_EQ(c.frame_rate, BL_FPS_60);
+    c.buttons = BL_BUTTONS_PS3;
+    CHECK_EQ(bl_config_save(ini, &c), 0);
+    CHECK(strstr(slurp(ini), "buttons = ps3\n") != NULL);
+    CHECK(strstr(slurp(ini), "frame_rate = 60\n") != NULL);
+    BlConfig d;
+    CHECK_EQ(bl_config_load(ini, &d, w, sizeof w), 0);
+    CHECK_EQ(d.buttons, BL_BUTTONS_PS3);
+    d.buttons = BL_BUTTONS_PC;
+    CHECK_EQ(bl_config_save(ini, &d), 0);
+    CHECK(strstr(slurp(ini), "buttons = pc\n") != NULL);
+    CHECK(strstr(slurp(ini), "buttons = ps3") == NULL);
+    /* Anything else: PC, with a warning. */
+    const char *bad = "[game]\nbuttons = xbox\n";
+    put(ini, bad, strlen(bad));
+    w[0] = 0;
+    CHECK_EQ(bl_config_load(ini, &c, w, sizeof w), 1);
+    CHECK_EQ(c.buttons, BL_BUTTONS_PC);
+    CHECK(strstr(w, "button icons") != NULL);
+    unlink(ini);
+}
+
+/* JkFlow 1.01: Stick dead zone Original (default, Blur's own 25%) or Low (10%),
+ * [game] stick_deadzone = original|low. A launcher.ini from before has no such
+ * key and loads as Original. */
+static void test_stick_deadzone(void)
+{
+    BlConfig c;
+    bl_config_defaults(&c);
+    CHECK_EQ(c.stick, BL_STICK_ORIGINAL);
+    const char *old = "[launcher]\nschema = 1\n[game]\nframe_rate = 60\nbuttons = ps3\n";
+    put(ini, old, strlen(old));
+    char w[256] = "";
+    CHECK_EQ(bl_config_load(ini, &c, w, sizeof w), 0);
+    CHECK_EQ(c.stick, BL_STICK_ORIGINAL);
+    CHECK_EQ(c.buttons, BL_BUTTONS_PS3);
+    c.stick = BL_STICK_LOW;
+    CHECK_EQ(bl_config_save(ini, &c), 0);
+    CHECK(strstr(slurp(ini), "stick_deadzone = low\n") != NULL);
+    CHECK(strstr(slurp(ini), "buttons = ps3\n") != NULL);
+    BlConfig d;
+    CHECK_EQ(bl_config_load(ini, &d, w, sizeof w), 0);
+    CHECK_EQ(d.stick, BL_STICK_LOW);
+    d.stick = BL_STICK_ORIGINAL;
+    CHECK_EQ(bl_config_save(ini, &d), 0);
+    CHECK(strstr(slurp(ini), "stick_deadzone = original\n") != NULL);
+    CHECK(strstr(slurp(ini), "stick_deadzone = low") == NULL);
+    /* Anything else: Original, with a warning. */
+    const char *bad = "[game]\nstick_deadzone = 10\n";
+    put(ini, bad, strlen(bad));
+    w[0] = 0;
+    CHECK_EQ(bl_config_load(ini, &c, w, sizeof w), 1);
+    CHECK_EQ(c.stick, BL_STICK_ORIGINAL);
+    CHECK(strstr(w, "stick dead zone") != NULL);
+    unlink(ini);
+}
+
 int main(void)
 {
     setup();
     RUN(test_frame_rate);
+    RUN(test_buttons);
+    RUN(test_stick_deadzone);
     RUN(test_defaults);
     RUN(test_round_trip);
     RUN(test_unknown_keys_survive);
